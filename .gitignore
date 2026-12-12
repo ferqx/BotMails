@@ -1,0 +1,17 @@
+# macOS, SwiftPM, and Xcode
+.DS_Store
+.build/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+*.xcuserstate
+*.xcresult/
+*.xcarchive/
+
+# Local environment and Google OAuth credentials
+.env
+.env.*
+client_secret*.json
+credentials.json
+google-oauth-client.json
+token.json
