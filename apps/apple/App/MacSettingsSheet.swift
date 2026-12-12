@@ -2,14 +2,17 @@
 import SwiftUI
 
 struct MacSettingsSheet: View {
-    @Binding var appearance: String
+    @Binding var appearance: MailAppearance
     @Binding var replyAlerts: Bool
     let demo: DemoSession
     let viewport: CGSize
-    let canvas: Color
-    let chrome: Color
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var section: SettingsSection = .general
+
+    private var secondaryText: Color {
+        Color.primary.opacity(contrast == .increased ? 1 : 0.78)
+    }
 
     private var size: CGSize {
         CGSize(width: min(760, max(360, viewport.width - 40)),
@@ -28,8 +31,7 @@ struct MacSettingsSheet: View {
                     MacManagementPane(
                         selectedCategory: category,
                         demo: demo,
-                        canvas: canvas,
-                        chrome: chrome
+                        appearance: appearance
                     )
                 } else {
                     detail
@@ -37,39 +39,45 @@ struct MacSettingsSheet: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .background(canvas)
+        .background(MailSurface.canvas)
+        .mailAppearance(appearance)
     }
 
     private var header: some View {
         HStack {
             Text("Settings")
-                .font(.headline)
+                .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 12)
             Button {
                 dismiss()
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 30)
+                MailActionIcon(symbol: "xmark")
             }
-            .modifier(MailGlassButton(fallback: chrome))
+            .modifier(MailGlassActions())
             .keyboardShortcut(.cancelAction)
             .accessibilityLabel("Close")
             .accessibilityIdentifier("mac-settings-close")
         }
         .padding(.horizontal, 20)
         .frame(height: 55)
-        .background(chrome.opacity(0.5))
+        .background(MailSurface.chrome.opacity(0.5))
     }
 
     private var sidebar: some View {
         ScrollView {
             VStack(spacing: 4) {
                 ForEach(SettingsSection.allCases) { item in
-                    if item == .mailboxes {
-                        Divider().padding(.vertical, 6)
+                    if item == .general || item == .mailboxes {
+                        Text(item == .general ? "App" : "Manage")
+                            .font(.caption.weight(.semibold))
+                            .textCase(.uppercase)
+                            .foregroundStyle(secondaryText)
+                            .accessibilityAddTraits(.isHeader)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.top, item == .general ? 6 : 18)
+                            .padding(.bottom, 4)
                     }
                     Button { section = item } label: {
                         Label(item.title, systemImage: item.symbol)
@@ -91,7 +99,7 @@ struct MacSettingsSheet: View {
             }
             .padding(10)
         }
-        .background(chrome.opacity(0.5))
+        .background(MailSurface.chrome.opacity(0.5))
     }
 
     private var detail: some View {
@@ -106,14 +114,14 @@ struct MacSettingsSheet: View {
                     case .general:
                         row("Appearance") {
                             if size.width >= 610 {
-                                appearancePicker.pickerStyle(.segmented).frame(width: 204)
+                                appearancePicker.pickerStyle(.segmented).controlSize(.large).frame(width: 234)
                             } else {
                                 appearancePicker.pickerStyle(.menu)
                             }
                         }
                         Divider().padding(.horizontal, 14)
                         row("Language") {
-                            Text("English").foregroundStyle(.secondary)
+                            Text("English").foregroundStyle(secondaryText)
                         }
                     case .notifications:
                         row("Unread indicators") {
@@ -124,18 +132,18 @@ struct MacSettingsSheet: View {
                         }
                         Divider().padding(.horizontal, 14)
                         row("System notifications") {
-                            Text("Not enabled").foregroundStyle(.secondary)
+                            Text("Not enabled").foregroundStyle(secondaryText)
                         }
                     case .mailboxes, .bots:
                         EmptyView()
                     }
                 }
-                .background(chrome, in: RoundedRectangle(cornerRadius: 12))
+                .background(MailSurface.chrome, in: RoundedRectangle(cornerRadius: 12))
 
                 if section == .notifications {
                     Text("Unread indicators mark new replies inside BotMails.")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryText)
                         .padding(.horizontal, 2)
                 }
             }
@@ -146,9 +154,9 @@ struct MacSettingsSheet: View {
 
     private var appearancePicker: some View {
         Picker("Appearance", selection: $appearance) {
-            Text("System").tag("System")
-            Text("Light").tag("Light")
-            Text("Dark").tag("Dark")
+            ForEach(MailAppearance.allCases, id: \.self) { option in
+                Text(option.rawValue).tag(option)
+            }
         }
         .labelsHidden()
         .accessibilityIdentifier("settings-appearance")

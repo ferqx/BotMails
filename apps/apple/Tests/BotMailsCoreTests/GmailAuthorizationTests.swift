@@ -1,4 +1,4 @@
-import BotMailsCore
+@testable import BotMailsCore
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -66,5 +66,31 @@ private func fixtureClient() throws -> GmailDesktopClient {
         try GmailDesktopClient.importJSON(Data(
             #"{"web":{"client_id":"fixture.apps.googleusercontent.com","client_secret":"fixture-only"}}"#.utf8
         ))
+    }
+}
+
+@Test func boundGmailSessionRechecksTheProfileAfterRenewal() async throws {
+    let original = GmailCredential(mailbox: "sender@example.test", accessToken: "expired",
+                                   refreshToken: "fixture-refresh", expiresAt: .distantPast)
+    for matches in [true, false] {
+        let auth = GmailAuthorization(client: try fixtureClient()) { request in
+            if request.url?.host == "oauth2.googleapis.com" {
+                return (Data(#"{"access_token":"renewed","expires_in":3600,"token_type":"Bearer"}"#.utf8), 200)
+            }
+            #expect(request.url?.path == "/gmail/v1/users/me/profile")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer renewed")
+            let address = matches ? "Sender@example.test" : "other@example.test"
+            return (try JSONSerialization.data(withJSONObject: ["emailAddress": address]), 200)
+        }
+        let account = GmailAccount(authorization: auth, credential: original)
+        await #expect(throws: GmailAuthorization.Failure.invalidMailbox) {
+            try await account.accessToken(for: "other@example.test")
+        }
+        if matches {
+            try await account.verify()
+            #expect(try await account.accessToken(for: original.mailbox) == "renewed")
+        } else {
+            await #expect(throws: GmailAuthorization.Failure.invalidMailbox) { try await account.verify() }
+        }
     }
 }

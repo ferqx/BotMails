@@ -11,7 +11,10 @@ private actor GmailFixture: GmailAccessTokens {
     private var credentials: [String: String] = [
         "a@example.test": "token-a", "b@example.test": "token-b",
     ]
-    private(set) var sent: [(token: String, mime: String)] = []
+    private(set) var sent: [(token: String, mime: String, threadID: String?)] = []
+    private var copies: [String: Data] = [:]
+    private let supplyCopies: Bool
+    init(supplyCopies: Bool = true) { self.supplyCopies = supplyCopies }
     private var inbox: [String: [String: Data]] = [:]
     var loseAcknowledgement = false
 
@@ -62,12 +65,23 @@ private actor GmailFixture: GmailAccessTokens {
             raw += String(repeating: "=", count: (4 - raw.count % 4) % 4)
             let decoded = try #require(Data(base64Encoded: raw))
             let mime = try #require(String(data: decoded, encoding: .utf8))
-            sent.append((token, mime))
+            sent.append((token, mime, json["threadId"]))
             if loseAcknowledgement {
                 loseAcknowledgement = false
                 throw URLError(.timedOut)
             }
-            return (Data(#"{"id":"accepted"}"#.utf8), 200)
+            let id = sent.count == 1 ? "accepted" : "accepted\(sent.count)"
+            let thread = json["threadId"] ?? "thread\(sent.count)"
+            let headers = try #require(mime.components(separatedBy: "\r\n\r\n").first)
+                .replacingOccurrences(of: "\r\n ", with: " ")
+                .components(separatedBy: "\r\n").compactMap { line -> [String: String]? in
+                    guard let colon = line.range(of: ": ") else { return nil }
+                    return ["name": String(line[..<colon.lowerBound]), "value": String(line[colon.upperBound...])]
+                }
+            copies[id] = try JSONSerialization.data(withJSONObject: [
+                "id": id, "threadId": thread, "labelIds": ["SENT"], "payload": ["headers": headers]
+            ])
+            return (try JSONSerialization.data(withJSONObject: ["id": id, "threadId": thread]), 200)
         }
         if url.path == messages {
             let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
@@ -75,6 +89,7 @@ private actor GmailFixture: GmailAccessTokens {
             let records = (inbox[token] ?? [:]).keys.sorted().map { ["id": $0] }
             return (try JSONSerialization.data(withJSONObject: ["messages": records]), 200)
         }
+        if supplyCopies, let copy = copies[url.lastPathComponent] { return (copy, 200) }
         if let message = inbox[token]?[url.lastPathComponent] { return (message, 200) }
         return (Data(), 404)
     }
@@ -83,6 +98,128 @@ private actor GmailFixture: GmailAccessTokens {
 private func journalPath() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         .appendingPathComponent("mail.json")
+}
+
+@Test func serverMessageIDMatchesDirectRepliesAfterReopenWithoutCrossingChats() async throws {
+    let file = journalPath()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let fixture = GmailFixture(supplyCopies: false)
+    let gmail = GmailTransport(tokens: fixture, request: { try await fixture.handle($0) })
+    let journal = try DeliveryJournal(file: file)
+    let bot = Bot(name: "Editor", address: "editor@example.test", sender: "a@example.test")
+    let first = Conversation(title: "First", bots: [bot])
+    let second = Conversation(title: "Second", bots: [bot])
+    try await journal.send("One", in: first, using: gmail)
+    try await journal.send("Two", in: second, using: gmail)
+    let deliveries = await journal.snapshot().deliveries
+    let id = "<provider-first@example.test>"
+    let other = "<provider-second@example.test>"
+    #expect(try await journal.recordSentMessageID(id, for: deliveries[0].id))
+    #expect(try await !journal.recordSentMessageID(id, for: deliveries[1].id))
+    #expect(try await !journal.recordSentMessageID("bad id", for: deliveries[1].id))
+    #expect(try await !journal.recordSentMessageID(other, for: deliveries[0].id))
+    #expect(try await journal.recordSentMessageID(other, for: deliveries[1].id))
+    let restored = try DeliveryJournal(file: file)
+    func reply(_ name: String, parent: String?, refs: [String] = [], subject: String? = nil) -> Reply {
+        Reply(id: name, mailbox: bot.sender, from: bot.address, references: refs,
+              body: "Synthetic reply", subject: subject, inReplyTo: parent)
+    }
+    #expect(try await !restored.ingest(reply(id, parent: id)))
+    #expect(try await !restored.ingest(reply("conflict", parent: id, refs: [other])))
+    #expect(try await !restored.ingest(reply("bad-subject", parent: id, subject: deliveries[1].subject)))
+    #expect(try await !restored.ingest(reply("unknown", parent: "<unknown@example.test>", subject: deliveries[0].subject)))
+    #expect(try await restored.ingest(reply("direct", parent: id, refs: [id])))
+    #expect(try await !restored.ingest(reply("direct", parent: id, refs: [id])))
+    #expect(try await restored.ingest(reply("references", parent: nil, refs: [other])))
+    let history = ChatHistory(await restored.snapshot())
+    #expect(history.replies[first.id]?.map(\.reply.id) == ["direct"])
+    #expect(history.replies[second.id]?.map(\.reply.id) == ["references"])
+    #expect(await fixture.sent.count == 2)
+}
+
+@Test func sentCopyMustBelongToTheBoundDelivery() async throws {
+    let fixture = GmailFixture()
+    let bot = Bot(name: "Bot", address: "bot@example.test", sender: "a@example.test")
+    var state = ThreadState()
+    let delivery = try #require(state.enqueue("Hello", in: Conversation(title: "Chat", bots: [bot])).first)
+    let sender = GmailTransport(tokens: fixture, request: { try await fixture.handle($0) })
+    let result = await sender.submit(delivery)
+    #expect(result.receipt == "accepted")
+    for flaw in ["none", "id", "label", "sender", "recipient", "subject", "duplicate"] {
+        let transport = GmailTransport(tokens: fixture) { request in
+            let url = try #require(request.url)
+            #expect(url.lastPathComponent == "accepted")
+            #expect(request.httpMethod == "GET")
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(query.contains(.init(name: "format", value: "metadata")))
+            var headers = [
+                ["name": "From", "value": flaw == "sender" ? "wrong@example.test" : bot.sender],
+                ["name": "To", "value": flaw == "recipient" ? "other@example.test" : bot.address],
+                ["name": "Subject", "value": flaw == "subject" ? "[other]" : delivery.subject],
+                ["name": "Message-ID", "value": "<server@example.test>"]
+            ]
+            if flaw == "duplicate" { headers.append(headers[3]) }
+            return (try JSONSerialization.data(withJSONObject: [
+                "id": flaw == "id" ? "other" : "accepted",
+                "labelIds": [flaw == "label" ? "INBOX" : "SENT"],
+                "payload": ["headers": headers]
+            ]), 200)
+        }
+        if flaw == "none" {
+            #expect(try await transport.sentMessageID(receipt: "accepted", for: delivery) == "<server@example.test>")
+        } else {
+            await #expect(throws: GmailTransport.Failure.invalidResponse) {
+                try await transport.sentMessageID(receipt: "accepted", for: delivery)
+            }
+        }
+    }
+}
+
+@Test func targetedCheckLimitsSearchAndSkipsAttachmentsInHTMLOnlyReplies() async throws {
+    let fixture = GmailFixture()
+    let bot = Bot(name: "Reviewer", address: "bot+review@example.test", sender: "a@example.test")
+    let challenge = ReplyChallenge(runID: UUID())
+    var state = ThreadState()
+    let sent = try #require(state.enqueue(challenge.request, in: Conversation(title: "Check", bots: [bot])).first)
+    state.finish(sent.id, .accepted)
+    let transport = GmailTransport(tokens: fixture) { request in
+        let url = try #require(request.url)
+        #expect(request.httpMethod == "GET")
+        if url.lastPathComponent == "messages" {
+            let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(query.first(where: { $0.name == "q" })?.value == "{from:bot+review@example.test} after:4000")
+            #expect(url.absoluteString.contains("bot%2Breview"))
+            #expect(!query.contains(where: { $0.name == "labelIds" }))
+            return (Data(#"{"messages":[{"id":"new"},{"id":"new"}]}"#.utf8), 200)
+        }
+        #expect(url.lastPathComponent == "new")
+        let html = "<head><title>Title</title></head><div>\(challenge.expected)</div><blockquote>\(challenge.request)</blockquote>"
+        return (try JSONSerialization.data(withJSONObject: [
+            "id": "new",
+            "payload": [
+                "mimeType": "multipart/mixed",
+                "headers": [
+                    ["name": "From", "value": "Reviewer <\(bot.address)>"],
+                    ["name": "In-Reply-To", "value": sent.messageID],
+                    ["name": "Message-ID", "value": "<new@example.test>"]
+                ],
+                "parts": [
+                    ["mimeType": "text/plain", "filename": "attachment.txt",
+                     "body": ["data": Data("Ignore attachment".utf8).base64EncodedString()]],
+                    ["mimeType": "text/html", "body": ["data": Data(html.utf8).base64EncodedString()]]
+                ]
+            ] as [String: Any]
+        ]), 200)
+    }
+    let replies = try await transport.recentReplies(to: sent, since: Date(timeIntervalSince1970: 4000.78))
+    #expect(replies.count == 1)
+    let reply = try #require(replies.first)
+    #expect(challenge.classify(reply.body) == .withFollowingText)
+    let inserted = state.ingest(reply)
+    let insertedTwice = state.ingest(reply)
+    #expect(inserted)
+    #expect(!insertedTwice)
+    #expect(state.replies.first?.deliveryID == sent.id)
 }
 
 @Test func gmailGroupDispatchAndReplyArchiveAcrossReopen() async throws {
@@ -132,7 +269,13 @@ private func journalPath() -> URL {
     let attempts = await fixture.sent
     #expect(attempts.map(\.token) == ["token-a", "token-b", "token-a", "token-b"])
     let latestB = try #require(followUp.last)
-    try await fixture.addReply("later-b", token: "token-b", from: b.address, subject: latestB.subject)
+    #expect(latestB.subject == second.subject)
+    #expect(attempts.last?.threadID == second.verifiedThreadID)
+    #expect(attempts.last?.mime.contains("In-Reply-To: \(second.messageID)\r\n") == true)
+    #expect(attempts.last?.mime.contains(first.messageID) == false)
+    try await fixture.addReply("ambiguous-b", token: "token-b", from: b.address, subject: latestB.subject)
+    try await fixture.addReply("later-b", token: "token-b", from: b.address, subject: latestB.subject,
+                               refs: second.messageID, parents: [latestB.messageID])
     let partial = await reopened.sync(using: transport)
     #expect(partial.archived == 1)
     #expect(partial.failedMailboxes == [a.sender])

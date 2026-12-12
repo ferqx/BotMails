@@ -22,7 +22,7 @@ enum MailManagement: String, Identifiable {
         switch self {
         case .bots: "Your assistants"
         case .mailboxes: "Sending addresses"
-        case .attachments: "Files from replies"
+        case .attachments: "Local files"
         case .notifications: "Unread badges"
         default: ""
         }

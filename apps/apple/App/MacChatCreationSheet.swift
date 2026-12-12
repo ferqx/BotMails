@@ -5,8 +5,6 @@ import SwiftUI
 struct MacChatCreationSheet: View {
     let demo: DemoSession
     let isGroup: Bool
-    let canvas: Color
-    let chrome: Color
     let onCreate: (Conversation) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -30,13 +28,9 @@ struct MacChatCreationSheet: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
+                    MailActionIcon(symbol: "xmark")
                 }
-                .modifier(MailGlassButton(fallback: chrome))
+                .modifier(MailGlassActions())
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("cancel-chat")
@@ -53,7 +47,7 @@ struct MacChatCreationSheet: View {
                 }
             }
             .frame(height: CGFloat(min(demo.bots.count, 4)) * 50)
-            .background(chrome)
+            .background(MailSurface.chrome)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             if isGroup {
@@ -61,7 +55,7 @@ struct MacChatCreationSheet: View {
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 12)
                     .frame(height: 36)
-                    .background(chrome, in: RoundedRectangle(cornerRadius: 10))
+                    .background(MailSurface.chrome, in: RoundedRectangle(cornerRadius: 10))
                     .accessibilityIdentifier("new-chat-name")
             }
             if let saveError {
@@ -76,10 +70,10 @@ struct MacChatCreationSheet: View {
                     Text(isGroup ? "Create group" : "Start chat")
                         .font(.body.weight(.semibold))
                         .padding(.horizontal, 16)
-                        .frame(height: 32)
+                        .frame(minHeight: 32)
                         .contentShape(Capsule())
                 }
-                .modifier(MailGlassButton(fallback: chrome))
+                .modifier(MailGlassButton())
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canCreate)
                 .fixedSize()
@@ -88,7 +82,7 @@ struct MacChatCreationSheet: View {
         }
         .padding(20)
         .frame(width: 420)
-        .background(canvas)
+        .background(MailSurface.canvas)
     }
 
     private var selectionSummary: String {
@@ -129,27 +123,11 @@ struct MacChatCreationSheet: View {
 
     private func create() {
         guard canCreate else { return }
-        let members = selected
-        let title = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = title.isEmpty ? suggestedTitle(for: members) : title
-        guard let chat = demo.createConversation(title: name, botIDs: Set(members.map(\.id))) else {
+        guard let chat = demo.createConversation(title: groupName, botIDs: selectedIDs) else {
             saveError = demo.error ?? "Could not save the new chat."
             return
         }
         onCreate(chat)
-    }
-
-    // Titles distinguish repeated selections in the sidebar. Only the new UUID identifies a chat.
-    private func suggestedTitle(for members: [Bot]) -> String {
-        let base = members.map(\.name).joined(separator: ", ")
-        let existing = Set(demo.conversations.map { $0.title.lowercased() })
-        var name = base
-        var number = 2
-        while existing.contains(name.lowercased()) {
-            name = "\(base) \(number)"
-            number += 1
-        }
-        return name
     }
 }
 #endif

@@ -10,8 +10,7 @@ enum MacQuickSheet: String, Identifiable {
 }
 
 struct MacMailboxSetupSheet: View {
-    let canvas: Color
-    let chrome: Color
+    var onAuthorized: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var selected: MailboxProvider?
     @State private var importingClient = false
@@ -28,12 +27,9 @@ struct MacMailboxSetupSheet: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
+                    MailActionIcon(symbol: "xmark")
                 }
-                .modifier(MailGlassButton(fallback: chrome))
+                .modifier(MailGlassActions())
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("mac-add-mailbox-close")
@@ -78,7 +74,7 @@ struct MacMailboxSetupSheet: View {
                         .accessibilityIdentifier("mac-mailbox-provider-\(provider.rawValue)")
                     }
                 }
-                .background(chrome, in: RoundedRectangle(cornerRadius: 11))
+                .background(MailSurface.chrome, in: RoundedRectangle(cornerRadius: 11))
 
                 Text(selected == nil
                      ? (MacGoogleAuthorization.isFixture ? "Mailbox sign-in is not available in this preview." : "Google sign-in only. Chats stay local and no mail is sent or synced.")
@@ -91,7 +87,7 @@ struct MacMailboxSetupSheet: View {
             }
         }
         .frame(width: 420)
-        .background(canvas)
+        .background(MailSurface.canvas)
         .onDisappear { task?.cancel() }
         .fileImporter(isPresented: $importingClient, allowedContentTypes: [.json]) { result in
             do {
@@ -114,15 +110,15 @@ struct MacMailboxSetupSheet: View {
                 authorizedEmail = nil
                 status = nil
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
             .disabled(task != nil)
             Text("Authorize Google").font(.headline)
             if let authorizedEmail {
                 Text(verbatim: authorizedEmail).font(.subheadline.weight(.semibold))
-                Text("Authorized only. This account cannot send, sync, or be assigned to a bot yet.")
+                Text("Select this address in Bots → Sending mailbox. Google sending and sync are unavailable in this preview.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("BotMails requests access to read and send email. This preview only verifies your Gmail address. Chats stay local.")
+                Text("BotMails requests read and send access. You can assign the verified address to a bot. This preview does not send or sync email.")
                     .font(.subheadline)
                 Text("Import the Desktop app OAuth client JSON from your Google Cloud project.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -144,6 +140,7 @@ struct MacMailboxSetupSheet: View {
                 Text(verbatim: status).font(.caption).foregroundStyle(.secondary)
             }
         }
+        .controlSize(.large)
         .padding(18)
         .onAppear {
             do { clientImported = try MacGoogleAuthorization.importedClient() != nil }
@@ -157,7 +154,9 @@ struct MacMailboxSetupSheet: View {
         task = Task { @MainActor in
             defer { task = nil }
             do {
-                authorizedEmail = try await MacGoogleAuthorization.authorize()
+                let address = try await MacGoogleAuthorization.authorize()
+                authorizedEmail = address
+                onAuthorized(address)
             } catch is CancellationError {
                 status = "Authorization canceled. No mailbox was added."
             } catch {
@@ -180,6 +179,10 @@ struct MacMailboxSetupSheet: View {
             return "Google authorization timed out. Please try again."
         case MacOAuthError.keychain:
             return "BotMails could not store the Google authorization in Keychain."
+        case MacOAuthError.interactionRequired:
+            return "Allow BotMails to access its Google authorization in Keychain, then try again."
+        case MacOAuthError.keychainRead:
+            return "BotMails couldn’t read its Google authorization. Check Keychain access and try again."
         case MacOAuthError.clientInUse:
             return "This Mac already has a different authorized Google OAuth client."
         default:

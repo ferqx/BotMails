@@ -7,7 +7,16 @@ import AppKit
 
 @main
 struct BotMailsApp: App {
+    #if os(macOS)
+    @State private var demo = DemoSession(
+        receiptDirectory: MacGoogleAuthorization.isFixture ? nil :
+            URL.applicationSupportDirectory.appendingPathComponent("BotMails")
+                .appendingPathComponent(ConversationReceipt.directory),
+        googleAddresses: MacGoogleAuthorization.authorizedMailboxes
+    )
+    #else
     @State private var demo = DemoSession()
+    #endif
 
     private let preferences: UserDefaults = {
         guard let profile = ProcessInfo.processInfo.environment["BOTMAILS_UI_TEST_PROFILE"],
@@ -29,6 +38,9 @@ struct BotMailsApp: App {
         WindowGroup {
             ConversationsView(demo: demo)
                 .defaultAppStorage(preferences)
+                #if DEBUG
+                .modifier(FixtureDisplay())
+                #endif
                 .task { await demo.load() }
         }
         #if os(macOS)
@@ -37,3 +49,19 @@ struct BotMailsApp: App {
         #endif
     }
 }
+
+#if DEBUG
+private struct FixtureDisplay: ViewModifier {
+    private let environment = ProcessInfo.processInfo.environment
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if UUID(uuidString: environment["BOTMAILS_UI_TEST_PROFILE"] ?? "") != nil,
+           environment["BOTMAILS_UI_TEST_ACCESSIBILITY"] == "1" {
+            content.dynamicTypeSize(.accessibility1)
+                .environment(\.mailOpaqueControls, true)
+        } else {
+            content
+        }
+    }
+}
+#endif

@@ -32,7 +32,24 @@ enum MacGoogleAuthorization {
     }
 
     static func authorizedMailboxes() throws -> [String] {
-        try load().credentials.keys.sorted()
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if UUID(uuidString: environment["BOTMAILS_UI_TEST_PROFILE"] ?? "") != nil,
+           environment["BOTMAILS_UI_TEST_LINKED_GOOGLE"] == "1" {
+            return ["linked@example.test"]
+        }
+        #endif
+        return try load().credentials.keys.sorted()
+    }
+
+    /// Read the app's authorization once. Keep subsequent verification, token
+    /// renewal and reply polling in the same account-scoped session.
+    static func account(for mailbox: String) throws -> GmailAccount {
+        guard !isFixture else { throw MacOAuthError.unavailable }
+        let payload = try load()
+        guard let client = payload.client, let credential = payload.credentials[mailbox],
+              credential.mailbox == mailbox else { throw MacOAuthError.unavailable }
+        return GmailAccount(authorization: GmailAuthorization(client: client), credential: credential)
     }
 
     static func authorize() async throws -> String {
@@ -99,7 +116,9 @@ enum MacGoogleAuthorization {
         var value: CFTypeRef?
         let result = SecItemCopyMatching(query as CFDictionary, &value)
         if result == errSecItemNotFound { return SecurePayload(client: nil, credentials: [:]) }
-        guard result == errSecSuccess, let data = value as? Data else { throw MacOAuthError.keychain }
+        if result == errSecInteractionNotAllowed { throw MacOAuthError.interactionRequired }
+        guard result == errSecSuccess else { throw MacOAuthError.keychainRead(result) }
+        guard let data = value as? Data else { throw MacOAuthError.keychain }
         return try JSONDecoder().decode(SecurePayload.self, from: data)
     }
 
@@ -129,7 +148,10 @@ enum MacGoogleAuthorization {
     }
 }
 
-enum MacOAuthError: Error { case unavailable, keychain, timeout, denied, clientInUse }
+enum MacOAuthError: Error {
+    case unavailable, keychain, interactionRequired, timeout, denied, clientInUse
+    case keychainRead(OSStatus)
+}
 
 private final class LoopbackGoogleCallback: @unchecked Sendable {
     enum Event: Sendable { case listening(UInt16), code(String) }

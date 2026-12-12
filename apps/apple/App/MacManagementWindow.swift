@@ -18,15 +18,20 @@ enum MacManagementCategory: String, CaseIterable, Identifiable {
 struct MacManagementPane: View {
     let selectedCategory: MacManagementCategory
     let demo: DemoSession
-    let canvas: Color
-    let chrome: Color
-    @State private var mailbox = "work@botmails.test"
+    let appearance: MailAppearance
+    @State private var selectedMailbox: String?
     @State private var selectedBot: UUID?
-    @State private var authorizedGoogle: [String] = []
     @State private var sheet: ManagementSheet?
 
+    private var mailbox: String {
+        if let selectedMailbox, demo.mailboxes.listedAddresses(for: demo.bots).contains(selectedMailbox) {
+            return selectedMailbox
+        }
+        return demo.mailboxes.google.first ?? "work@botmails.test"
+    }
+
     private var mailboxSelection: Binding<String?> {
-        Binding(get: { mailbox }, set: { if let value = $0 { mailbox = value } })
+        Binding(get: { mailbox }, set: { if let value = $0 { selectedMailbox = value } })
     }
 
     var body: some View {
@@ -37,6 +42,10 @@ struct MacManagementPane: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 categoryActions
+                    .controlSize(.large)
+            }
+            if demo.mailboxes.readFailed {
+                MailboxReadError(retry: demo.refreshMailboxes)
             }
             Group {
                 switch selectedCategory {
@@ -44,21 +53,33 @@ struct MacManagementPane: View {
                 case .bots: bots
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(chrome, in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, maxHeight: selectedCategory == .bots
+                   ? max(132, CGFloat(demo.bots.count) * 40 + 48) : .infinity)
+            .background(MailSurface.chrome, in: RoundedRectangle(cornerRadius: 12))
             .clipShape(RoundedRectangle(cornerRadius: 12))
+            if selectedCategory == .bots {
+                Text("Select a bot, then choose Edit bot to change its sending mailbox.")
+                    .font(.callout)
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .padding(.horizontal, 4)
+                Spacer(minLength: 0)
+            }
         }
         .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(canvas)
-        .task { refreshGoogleAccounts() }
-        .sheet(item: $sheet, onDismiss: refreshGoogleAccounts) { item in
+        .background(MailSurface.canvas)
+        .task(id: selectedCategory) { demo.refreshMailboxes() }
+        .sheet(item: $sheet) { item in
             switch item {
             case .bot(let bot):
                 MailBotEditor(demo: demo, bot: bot)
-                    .frame(minWidth: 380, minHeight: 260)
+                    .mailAppearance(appearance)
             case .mailbox:
-                MacMailboxSetupSheet(canvas: canvas, chrome: chrome)
+                MacMailboxSetupSheet { address in
+                    demo.refreshMailboxes()
+                    selectedMailbox = address
+                }
+                .mailAppearance(appearance)
             }
         }
     }
@@ -89,45 +110,53 @@ struct MacManagementPane: View {
     }
 
     private var mailboxes: some View {
-        VSplitView {
-            List(DemoSession.sampleMailboxes + authorizedGoogle, id: \.self, selection: mailboxSelection) { address in
-                let isGoogle = authorizedGoogle.contains(address)
+        let addresses = demo.mailboxes.listedAddresses(for: demo.bots)
+        return VSplitView {
+            List(addresses, id: \.self, selection: mailboxSelection) { address in
                 HStack(spacing: 8) {
                     Label(address, systemImage: "envelope")
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
-                    Text(isGoogle ? "Google · Authorized only" : "Local demo")
-                        .font(.caption.weight(.medium))
+                    Text(mailboxStatus(address))
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .layoutPriority(1)
                 }
+                .frame(minHeight: 26)
                 .accessibilityElement(children: .combine)
+                .accessibilityLabel(Text("\(address), \(Text(mailboxStatus(address))). \(membership(for: address))"))
                 .accessibilityIdentifier("manage-mailbox-\(address)")
                 .tag(address)
             }
             .listStyle(.inset)
-            .frame(minHeight: 90, idealHeight: 110)
+            .frame(minHeight: 88, maxHeight: max(88, CGFloat(addresses.count) * 34 + 20))
 
             Form {
                 Section("Account") {
                     LabeledContent("Email", value: mailbox)
-                    if authorizedGoogle.contains(mailbox) {
+                    if demo.mailboxes.google.contains(mailbox) {
                         LabeledContent("Provider", value: "Google")
-                        Text("Authorized only. This account cannot send, sync, or be assigned to a bot yet.")
-                            .foregroundStyle(.secondary)
-                    } else {
+                        Text("Choose this address in Bots → Sending mailbox. Drafts only.")
+                            .foregroundStyle(Color.primary.opacity(0.78))
+                    } else if SendingMailboxes.demo.contains(mailbox) {
                         LabeledContent("Provider", value: "Not connected")
                         Text("This mailbox is only used in the offline demo.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        LabeledContent("Provider", value: "Google")
+                        Text("This account is unavailable. Reconnect it using Add mailbox. Existing bindings are preserved.")
                             .foregroundStyle(.secondary)
                     }
                 }
                 Section("Bots using this mailbox") {
-                    let members = demo.bots.filter { $0.sender == mailbox }
+                    let members = bots(using: mailbox)
                     if members.isEmpty {
                         Text("No bots use this mailbox.").foregroundStyle(.secondary)
                     }
                     ForEach(members) { bot in
                         LabeledContent(bot.name, value: bot.address)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("mailbox-bot-\(bot.name)")
                     }
                 }
             }
@@ -136,21 +165,43 @@ struct MacManagementPane: View {
         }
     }
 
-    private func refreshGoogleAccounts() {
-        authorizedGoogle = (try? MacGoogleAuthorization.authorizedMailboxes()) ?? []
+    private func mailboxStatus(_ address: String) -> LocalizedStringKey {
+        if SendingMailboxes.demo.contains(address) { return "Local demo" }
+        return demo.mailboxes.google.contains(address) ? "Google · Authorized" : "Google · Unavailable"
+    }
+
+    private func bots(using address: String) -> [Bot] {
+        demo.bots.filter { $0.sender == address }
+    }
+
+    private func membership(for address: String) -> Text {
+        let names = bots(using: address).map(\.name)
+        return names.isEmpty ? Text("No bots use this mailbox.") : Text("Used by \(names.formatted())")
     }
 
     private var bots: some View {
         Table(demo.bots, selection: $selectedBot) {
             TableColumn("Bot") { bot in
                 Text(verbatim: bot.name)
+                    .frame(minHeight: 32)
                     .accessibilityIdentifier("manage-bot-\(bot.name)")
             }
             .width(min: 86, ideal: 110)
-            TableColumn("Email", value: \.address).width(min: 135, ideal: 182)
-            TableColumn("Sending mailbox", value: \.sender).width(min: 135, ideal: 184)
+            TableColumn("Bot email", value: \.address).width(min: 135, ideal: 182)
+            TableColumn("Sending mailbox") { bot in
+                HStack(spacing: 4) {
+                    if !demo.mailboxes.includes(bot.sender) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .accessibilityLabel("Mailbox unavailable")
+                    }
+                    Text(verbatim: bot.sender).lineLimit(1).truncationMode(.middle)
+                }
+                .help(bot.sender)
+            }
+            .width(min: 135, ideal: 184)
         }
         .tableStyle(.inset)
+        .alternatingRowBackgrounds(.disabled)
     }
 
 }

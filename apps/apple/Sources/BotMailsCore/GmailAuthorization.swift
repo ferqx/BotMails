@@ -71,17 +71,32 @@ public struct GmailAuthorization: Sendable {
             throw Failure.insufficientScope
         }
         guard let refresh = token.refresh_token, !refresh.isEmpty else { throw Failure.reauthorize }
-        var profileRequest = URLRequest(url: URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/profile")!)
-        profileRequest.setValue("Bearer \(token.access_token)", forHTTPHeaderField: "Authorization")
+        let mailbox = try await profileMailbox(accessToken: token.access_token)
+        return GmailCredential(mailbox: mailbox, accessToken: token.access_token, refreshToken: refresh,
+                               expiresAt: now.addingTimeInterval(TimeInterval(token.expires_in)))
+    }
+
+    func profileMailbox(accessToken: String) async throws -> String {
+        var profileRequest = URLRequest(url: URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress")!,
+                                        timeoutInterval: 30)
+        profileRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         let (data, status) = try await request(profileRequest)
+        if status == 401 { throw Failure.reauthorize }
         guard status == 200 else { throw Failure.unavailable }
-        let mailbox = try JSONDecoder().decode(Profile.self, from: data).emailAddress.lowercased()
+        let profile = try JSONDecoder().decode(Profile.self, from: data)
+        guard let mailbox = Self.normalizedMailbox(profile.emailAddress) else { throw Failure.invalidMailbox }
+        return mailbox
+    }
+
+    /// Shared syntax check for profile names and stored references. Authorization
+    /// still requires the address to be present in the provider's account list.
+    public static func normalizedMailbox(_ address: String) -> String? {
+        let mailbox = address.lowercased()
         guard mailbox.utf8.count <= 254,
               mailbox.range(of: #"^[A-Za-z0-9.!#$%&'*+/=?^_|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"#,
                             options: .regularExpression) == (mailbox.startIndex..<mailbox.endIndex),
-              !mailbox.hasSuffix("@botmails.test") else { throw Failure.invalidMailbox }
-        return GmailCredential(mailbox: mailbox, accessToken: token.access_token, refreshToken: refresh,
-                               expiresAt: now.addingTimeInterval(TimeInterval(token.expires_in)))
+              !mailbox.hasSuffix("@botmails.test") else { return nil }
+        return mailbox
     }
 
     public func refresh(_ previous: GmailCredential, now: Date = .now) async throws -> GmailCredential {

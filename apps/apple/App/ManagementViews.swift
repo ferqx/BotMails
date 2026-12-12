@@ -4,7 +4,7 @@ import SwiftUI
 struct MailManagementSheet<Attachments: View>: View {
     let item: MailManagement
     let demo: DemoSession
-    @Binding var appearance: String
+    @Binding var appearance: MailAppearance
     @Binding var replyAlerts: Bool
     @ViewBuilder let attachments: () -> Attachments
     let onDone: () -> Void
@@ -71,23 +71,32 @@ struct MailManagementSheet<Attachments: View>: View {
     private var mailboxes: some View {
         List {
             Section {
-                ForEach(DemoSession.sampleMailboxes, id: \.self) { sender in
+                ForEach(SendingMailboxes.demo, id: \.self) { sender in
+                    let names = demo.bots.filter { $0.sender == sender }.map(\.name)
+                    let summary = names.isEmpty ? "No bots use this mailbox." : names.formatted()
                     NavigationLink {
                         mailboxDetail(sender)
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(verbatim: sender).font(.headline)
-                                Text("Not connected").font(.subheadline).foregroundStyle(.secondary)
+                                Text(verbatim: summary)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.primary.opacity(0.78))
+                                    .lineLimit(2)
                             }
                         } icon: {
                             Image(systemName: "envelope")
                         }
                     }
+                    .accessibilityLabel(Text(verbatim: "\(sender), \(summary)"))
                     .accessibilityIdentifier("manage-mailbox-\(sender)")
                 }
+            } header: {
+                Text("Sender accounts")
             } footer: {
-                Text("These sample mailboxes are only used in the offline demo.")
+                Text("Only demo mailboxes are available here. Google accounts added on a Mac stay on that Mac.")
+                    .foregroundStyle(Color.primary.opacity(0.78))
             }
         }
     }
@@ -119,8 +128,20 @@ struct MailManagementSheet<Attachments: View>: View {
     private var notifications: some View {
         List {
             Section {
-                Toggle("Unread indicators", isOn: $replyAlerts)
-                    .accessibilityIdentifier("settings-unread-indicators")
+                HStack {
+                    Button { replyAlerts.toggle() } label: {
+                        Text("Unread indicators")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+                    Toggle("Unread indicators", isOn: $replyAlerts)
+                        .labelsHidden()
+                        .accessibilityIdentifier("settings-unread-indicators")
+                }
+            } header: {
+                Text("In-app notifications")
             } footer: {
                 Text("Show badges for unread replies in BotMails. This does not enable system notifications.")
             }
@@ -133,7 +154,7 @@ struct MailManagementSheet<Attachments: View>: View {
                 appearanceSettings.managementTitle("Appearance")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { doneButton } }
             } label: {
-                LabeledContent("Appearance", value: appearance)
+                LabeledContent("Appearance", value: appearance.rawValue)
             }
             .accessibilityIdentifier("settings-appearance")
             NavigationLink {
@@ -142,25 +163,28 @@ struct MailManagementSheet<Attachments: View>: View {
             } label: {
                 LabeledContent("Notifications", value: replyAlerts ? "On" : "Off")
             }
+            .accessibilityLabel("Notifications")
+            .accessibilityValue(replyAlerts ? "On" : "Off")
+            .accessibilityIdentifier("settings-notifications")
             LabeledContent("Language", value: "English")
         }
     }
 
     private var appearanceSettings: some View {
         List {
-            ForEach(["System", "Light", "Dark"], id: \.self) { option in
+            ForEach(MailAppearance.allCases, id: \.self) { option in
                 Button {
                     appearance = option
                 } label: {
                     HStack {
-                        Text(option)
+                        Text(option.rawValue)
                         Spacer()
                         if appearance == option { Image(systemName: "checkmark") }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("settings-appearance-\(option)")
+                .accessibilityIdentifier("settings-appearance-\(option.rawValue)")
                 .accessibilityAddTraits(appearance == option ? .isSelected : [])
             }
         }
@@ -176,6 +200,7 @@ struct MailManagementSheet<Attachments: View>: View {
 struct MailBotEditor: View {
     private let demo: DemoSession
     private let bot: Bot?
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var address: String
@@ -193,17 +218,40 @@ struct MailBotEditor: View {
     @ViewBuilder var body: some View {
         #if os(macOS)
         VStack(spacing: 0) {
-            fields
-            Divider()
             HStack {
-                Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("bot-edit-cancel")
+                Spacer()
                 saveButton
+                    .buttonStyle(.borderedProminent)
+                    .tint(MailStyle.confirmation)
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(14)
+            .controlSize(.large)
+            .overlay {
+                Text(bot == nil ? "Add bot" : "Edit bot")
+                    .font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.horizontal, 20)
+            .frame(height: 56)
+            Divider()
+            fields
+            if demo.mailboxes.readFailed {
+                MailboxReadError(retry: reload)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+            }
+            if let error {
+                validationMessage(error)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+            }
         }
+        .frame(minWidth: 440, idealWidth: 480, minHeight: 292)
+        .background(MailSurface.canvas)
+        .onAppear { demo.refreshMailboxes() }
         #else
         fields
             .managementTitle(bot == nil ? "Add bot" : "Edit bot")
@@ -215,53 +263,160 @@ struct MailBotEditor: View {
 
     private var fields: some View {
         Form {
-            Section("Bot details") {
-                TextField("Name", text: $name)
-                    .accessibilityIdentifier("bot-edit-name")
-                TextField("Bot email", text: $address)
-                    #if os(iOS)
-                    .keyboardType(.emailAddress)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("bot-edit-address")
-            }
+            #if os(macOS)
             Section {
-                Picker("Sending mailbox", selection: $sender) {
-                    Text("Select mailbox").tag("")
-                    ForEach(DemoSession.sampleMailboxes, id: \.self) { address in
-                        Text(verbatim: address).tag(address)
-                    }
+                nameField
+                addressField
+            }
+            #else
+            Section { nameField } header: { fieldLabel("Name") }
+            Section { addressField } header: { fieldLabel("Bot email") }
+            #endif
+            Section {
+                #if os(macOS)
+                LabeledContent("Sending mailbox") {
+                    MacSendingMailboxPicker(mailboxes: demo.mailboxes, selection: $sender)
+                        .frame(width: 248)
                 }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("bot-edit-mailbox")
+                #else
+                mailboxMenu
+                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                #endif
+            } header: {
+                #if os(iOS)
+                fieldLabel("Sending mailbox")
+                #endif
             } footer: {
-                Text("Only demo mailboxes are available. This choice applies to new messages. No email is sent.")
+                VStack(alignment: .leading, spacing: 3) { mailboxGuidance }
+                    .foregroundStyle(Color.primary.opacity(contrast == .increased ? 1 : 0.78))
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let error {
-                Text(verbatim: error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("bot-edit-error")
-            }
+            #if os(iOS)
+            if let error { validationMessage(error) }
+            #endif
         }
         .formStyle(.grouped)
+        .onChange(of: sender) { _, _ in error = nil }
+    }
+
+    #if os(iOS)
+    private var mailboxMenu: some View {
+        let label = sender.isEmpty ? Text("Select mailbox") : Text(verbatim: sender)
+        return Menu {
+            Picker("Sending mailbox", selection: $sender) {
+                Text("Select mailbox").tag("")
+                ForEach(demo.mailboxes.available, id: \.self) { address in
+                    Text(verbatim: address).tag(address)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack {
+                label.lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sending mailbox")
+        .accessibilityValue(label)
+        .accessibilityIdentifier("bot-edit-mailbox")
+    }
+
+    private func fieldLabel(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .foregroundStyle(Color.primary.opacity(contrast == .increased ? 1 : 0.78))
+    }
+    #endif
+
+    @ViewBuilder private var mailboxGuidance: some View {
+        if !sender.isEmpty && !demo.mailboxes.includes(sender) {
+            if demo.mailboxes.readFailed {
+                Text("Can’t verify \(sender) right now. Your changes haven’t been saved.")
+            } else {
+                Text("\(sender) is unavailable. Your saved mailbox won’t change unless you choose another and save.")
+            }
+        } else {
+            if demo.mailboxes.google.contains(sender) {
+                Text("Chats with this bot save drafts only. This preview can’t send or sync Google mail.")
+            } else if !demo.mailboxes.google.isEmpty {
+                Text("Choose your address under Google. Demo mailboxes simulate messages locally.")
+            } else {
+                Text("Demo mailboxes simulate messages locally. No email is sent.")
+            }
+            if bot != nil {
+                Text("Earlier deliveries keep their original mailbox.")
+            }
+        }
+    }
+
+    private var nameField: some View {
+        TextField("Name", text: $name, prompt: Text("Bot name"))
+            .accessibilityIdentifier("bot-edit-name")
+    }
+
+    private var addressField: some View {
+        TextField("Bot email", text: $address, prompt: Text(verbatim: "bot@example.test"))
+            #if os(iOS)
+            .keyboardType(.emailAddress)
+            .textInputAutocapitalization(.never)
+            #endif
+            .autocorrectionDisabled()
+            .accessibilityIdentifier("bot-edit-address")
+    }
+
+    private func validationMessage(_ message: String) -> some View {
+        Text(verbatim: message)
+            .font(.callout)
+            .foregroundStyle(.red)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("bot-edit-error")
     }
 
     private var saveButton: some View {
         Button("Save") { save() }
-            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                      address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sender.isEmpty)
+            .disabled(!demo.ready || demo.busy || !demo.mailboxes.includes(sender) ||
+                      name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                      address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("bot-edit-save")
+    }
+
+    private func reload() {
+        error = nil
+        demo.refreshMailboxes()
     }
 
     private func save() {
         do {
             try demo.saveBot(id: bot?.id, name: name, address: address, sender: sender)
             dismiss()
+        } catch BotEditError.accountRead, BotEditError.unauthorized {
+            // The refreshed account list already shows the reason beside the picker.
+            error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+struct MailboxReadError: View {
+    let retry: () -> Void
+
+    var body: some View {
+        HStack {
+            Text("Couldn’t load Google accounts. Check Keychain access.")
+                .font(.callout)
+            Spacer()
+            Button("Retry", action: retry)
+                .controlSize(.large)
+                .accessibilityIdentifier("reload-google-mailboxes")
         }
     }
 }

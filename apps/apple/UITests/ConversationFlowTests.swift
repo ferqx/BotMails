@@ -53,6 +53,7 @@ final class ConversationFlowTests: XCTestCase {
         #endif
         let initialRetry = element("retry-Writer", in: app)
         XCTAssertTrue(initialRetry.waitForExistence(timeout: 10))
+        assertActionSize(initialRetry)
         XCTAssertTrue(element("conversation-participants", in: app).exists)
         #if os(macOS)
         let window = app.windows.firstMatch.frame
@@ -75,6 +76,7 @@ final class ConversationFlowTests: XCTestCase {
         activate(attachment)
         let save = app.buttons["attachment-save"]
         XCTAssertTrue(save.waitForExistence(timeout: 10))
+        assertActionSize(save)
         #if os(macOS)
         XCTAssertTrue(element("message-composer", in: app).exists)
         activate(app.buttons["attachment-close"])
@@ -85,16 +87,17 @@ final class ConversationFlowTests: XCTestCase {
         activate(initialRetry)
         let localDemo = element("chat-local-demo", in: app)
         XCTAssertTrue(localDemo.waitForExistence(timeout: 10))
-        XCTAssertEqual(localDemo.label, "Local demo")
+        XCTAssertEqual(localDemo.label.isEmpty ? localDemo.value as? String : localDemo.label, "Local demo")
         XCTAssertTrue(app.staticTexts["Demo reply: the draft is ready for review."].waitForExistence(timeout: 10))
         XCTAssertTrue(initialRetry.waitForNonExistence(timeout: 10))
 
         let composer = element("message-composer", in: app)
         let send = element("send-message", in: app)
         XCTAssertFalse(send.isEnabled)
-        #if os(iOS)
-        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
-        #endif
+        assertActionSize(send)
+        assertActionSize(element("composer-attach", in: app))
+        assertActionSize(element("conversation-search", in: app))
+        assertActionSize(element("conversation-actions", in: app))
         activate(composer)
         composer.typeText("Group review check")
         activate(send)
@@ -121,10 +124,7 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Unsent group draft")
         XCTAssertFalse(app.staticTexts["Direct review check"].exists)
 
-        let capture = XCTAttachment(screenshot: app.screenshot())
-        capture.name = "BotMails native group conversation"
-        capture.lifetime = .keepAlways
-        add(capture)
+        addCapture("BotMails native group conversation", in: app)
     }
 
 
@@ -158,6 +158,26 @@ final class ConversationFlowTests: XCTestCase {
         #if os(macOS)
         activate(app.buttons["attachment-close"])
         #else
+        let sources = app.buttons["attachment-item-research-sources"]
+        XCTAssertTrue(sources.waitForExistence(timeout: 10))
+        activate(sources)
+        let picker = element("table-record", in: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(picker.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(picker.frame.width, 44)
+        let status = app.staticTexts["table-value-1"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertEqual(status.label, "ready")
+        activate(picker)
+        let second = app.buttons["2. Upgrade notes"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        activate(second)
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "draft", timeout: 5))
+        XCTAssertEqual(app.staticTexts["table-value-0"].label, "Upgrade notes")
+        XCTAssertTrue(save.isEnabled)
+        addCapture("BotMails CSV record", in: app)
+        activate(app.buttons["attachment-back"])
+        XCTAssertTrue(summary.waitForExistence(timeout: 10))
         activate(app.buttons["attachment-back"])
         #endif
         XCTAssertTrue(bundle.waitForExistence(timeout: 10))
@@ -265,18 +285,14 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertTrue(group.waitForExistence(timeout: 10))
         XCTAssertTrue(direct.exists)
         #if os(macOS)
-        let searchSurface = element("mac-chat-search-surface", in: app)
-        let groupFilter = searchSurface.coordinate(withNormalizedOffset: CGVector(dx: 0.87, dy: 0.5))
-        groupFilter.rightClick()
-        activate(app.menuItems["Show groups only"])
+        selectFilter("Groups", in: app)
         #else
         activate(element("chat-filter-groups", in: app))
         #endif
         XCTAssertTrue(direct.waitForNonExistence(timeout: 10))
         XCTAssertTrue(group.exists)
         #if os(macOS)
-        groupFilter.rightClick()
-        activate(app.menuItems["Show all chats"])
+        selectFilter("All", in: app)
         #else
         activate(element("chat-filter-all", in: app))
         #endif
@@ -340,6 +356,9 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 10))
         let searchButton = app.buttons["toggle-chat-search"]
         XCTAssertTrue(searchButton.exists)
+        assertActionSize(newChat)
+        assertActionSize(searchButton)
+        XCTAssertLessThanOrEqual(searchButton.frame.maxX, newChat.frame.minX + 1)
         XCTAssertEqual(newChat.frame.midY, searchButton.frame.midY, accuracy: 8)
         XCTAssertGreaterThan(newChat.frame.midX, searchButton.frame.midX)
         addCapture("BotMails native Chats toolbar", in: app)
@@ -376,6 +395,7 @@ final class ConversationFlowTests: XCTestCase {
     @MainActor
     func testConversationHeaderSearch() {
         let app = fixtureApp()
+        app.launchArguments += ["-botmails.appearance", "Dark"]
         app.launch()
         openChats(in: app)
         activate(element("conversation-Release review", in: app))
@@ -383,6 +403,14 @@ final class ConversationFlowTests: XCTestCase {
         let options = element("conversation-actions", in: app)
         XCTAssertTrue(searchButton.waitForExistence(timeout: 10))
         XCTAssertTrue(options.exists)
+        assertActionSize(searchButton)
+        assertActionSize(options)
+        let searchFrame = searchButton.frame
+        let optionsFrame = options.frame
+        XCTAssertEqual(searchFrame.maxX, optionsFrame.minX, accuracy: 0.5)
+        XCTAssertEqual(searchFrame.midY, optionsFrame.midY, accuracy: 0.5)
+        XCTAssertEqual(searchFrame.width, optionsFrame.width, accuracy: 0.5)
+        addCapture("BotMails dark conversation toolbar", in: app)
         #if os(macOS)
         let details = app.buttons["mac-chat-details"]
         XCTAssertTrue(details.exists)
@@ -405,7 +433,16 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertTrue(element("chat-search", in: app).waitForExistence(timeout: 10))
         app.typeText("research")
         #else
-        activate(searchButton)
+        // A drag out of the left half must not activate Search or the neighboring menu.
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        searchButton.coordinate(withNormalizedOffset: center)
+            .press(forDuration: 1, thenDragTo: app.coordinate(withNormalizedOffset: center))
+        XCTAssertFalse(element("chat-search", in: app).exists)
+        XCTAssertFalse(element("chat-details", in: app).exists)
+        XCTAssertEqual(searchButton.frame, searchFrame)
+        XCTAssertEqual(options.frame, optionsFrame)
+        addCapture("BotMails conversation toolbar after cancel", in: app)
+        searchButton.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         let search = element("chat-search", in: app)
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         activate(search)
@@ -563,7 +600,7 @@ final class ConversationFlowTests: XCTestCase {
 
         activate(app.menuItems["Add Bot"])
         XCTAssertTrue(app.textFields["bot-edit-name"].waitForExistence(timeout: 10))
-        activate(app.buttons["Cancel"])
+        activate(app.buttons["bot-edit-cancel"])
         activate(plus)
         activate(app.menuItems["Add mailbox"])
         assertMailboxProviders(in: app)
@@ -596,6 +633,269 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertTrue(providers[0].waitForNonExistence(timeout: 10))
     }
     #endif
+
+    @MainActor
+    func testDraftFilterRelaunchAndCommit() throws {
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        activate(element("conversation-Research", in: app))
+        let composer = element("message-composer", in: app)
+        activate(composer)
+        composer.typeText("Draft 734")
+        try backToList(in: app, detail: "Research")
+        selectFilter("Drafts", in: app)
+        XCTAssertTrue(element("conversation-Research", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(element("conversation-Release review", in: app).exists)
+        addCapture("BotMails saved drafts", in: app)
+        app.terminate()
+        app.launch()
+        activate(element("home-resume", in: app))
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "Draft 734")
+        activate(element("send-message", in: app))
+        XCTAssertTrue(app.staticTexts["Draft 734"].waitForExistence(timeout: 5))
+        try backToList(in: app, detail: "Research")
+        selectFilter("Drafts", in: app)
+        XCTAssertTrue(element("reset-chat-filters", in: app).waitForExistence(timeout: 5))
+        activate(element("reset-chat-filters", in: app))
+        XCTAssertTrue(element("conversation-Release review", in: app).waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testUnreadOnlyClearsTheOpenedChat() throws {
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        selectFilter("Unread", in: app)
+        let group = element("conversation-Release review", in: app)
+        let research = element("conversation-Research", in: app)
+        XCTAssertFalse(element("conversation-Writer", in: app).exists)
+        activate(group)
+        XCTAssertTrue(element("release-attachment", in: app).waitForExistence(timeout: 5))
+        try backToList(in: app, detail: "Release review")
+        XCTAssertTrue(group.waitForNonExistence(timeout: 5))
+        activate(research)
+        XCTAssertTrue(element("attachment-bundle", in: app).waitForExistence(timeout: 5))
+        try backToList(in: app, detail: "Research")
+        XCTAssertTrue(element("reset-chat-filters", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(research.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func selectFilter(_ name: String, in app: XCUIApplication) {
+        activate(element("chat-filter-menu", in: app))
+        #if os(iOS)
+        activate(app.buttons[name].firstMatch)
+        #else
+        activate(app.menuItems[name].firstMatch)
+        #endif
+    }
+
+    #if os(iOS)
+    #if targetEnvironment(simulator)
+    @MainActor
+    func testExportOriginalFromPreviewToFiles() throws {
+        // The background script owns this fresh simulator and deletes it on
+        // exit. Never place an export on a developer's existing device.
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?
+            .hasPrefix("BotMails Checks ") == true, "Requires the disposable background simulator")
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        activate(element("conversation-Research", in: app))
+        activate(element("attachment-bundle", in: app))
+        activate(app.buttons["attachment-item-research-checklist"])
+        let text = app.staticTexts["Check the upgrade path.\nVerify the installation guide.\n"]
+        XCTAssertTrue(text.waitForExistence(timeout: 8))
+        let export = app.buttons["attachment-save"]
+        XCTAssertTrue(export.isEnabled)
+        activate(export)
+        // The Files picker uses the simulator's language independently of the app.
+        let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["Save", "保存", "儲存"])).firstMatch
+        let ready = save.waitForExistence(timeout: 10)
+        addCapture("BotMails Files export", in: app)
+        guard ready else {
+            XCTFail("Save is missing from the system export panel")
+            return
+        }
+        activate(save)
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+    #endif
+
+    @MainActor
+    func testSameBotRepliesStayInTheirOwnChatsAfterRelaunch() throws {
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        let composer = element("message-composer", in: app)
+        let answer = "Demo reply: add a short upgrade note before publishing."
+        func startChat() {
+            openNewChatChooser(in: app)
+            activate(app.buttons["new-chat-bot-Reader"])
+            activate(app.buttons["create-chat"])
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts[answer].firstMatch.exists)
+        }
+        func send(_ body: String, count: Int) {
+            activate(composer)
+            composer.typeText(body)
+            activate(element("send-message", in: app))
+            XCTAssertTrue(app.staticTexts[body].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts.matching(identifier: answer).element(boundBy: count - 1)
+                .waitForExistence(timeout: 5))
+        }
+        startChat()
+        send("First task A1", count: 1)
+        send("Second task A2", count: 2)
+        try backToList(in: app, detail: "Reader")
+        startChat()
+        send("Separate task B1", count: 1)
+        try backToList(in: app, detail: "Reader 2")
+        app.terminate()
+        app.launch()
+        openChats(in: app)
+        activate(element("conversation-Reader", in: app))
+        XCTAssertTrue(app.staticTexts["Second task A2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["First task A1"].exists)
+        XCTAssertFalse(app.staticTexts["Separate task B1"].exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: answer).count, 2)
+        addCapture("BotMails same Bot first chat", in: app)
+        try backToList(in: app, detail: "Reader")
+        activate(element("conversation-Reader 2", in: app))
+        XCTAssertTrue(app.staticTexts["Separate task B1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["First task A1"].exists || app.staticTexts["Second task A2"].exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: answer).count, 1)
+        addCapture("BotMails same Bot second chat", in: app)
+    }
+
+    @MainActor
+    func testPressAndDragAwayKeepsDraftAndDoesNotSend() {
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        let away = app.coordinate(withNormalizedOffset: center)
+        let create = app.buttons["new-chat"]
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        let search = app.buttons["toggle-chat-search"]
+        let searchFrame = search.frame
+        let createFrame = create.frame
+        addCapture("BotMails before pressing new chat", in: app)
+        create.coordinate(withNormalizedOffset: center).press(forDuration: 1, thenDragTo: away)
+        XCTAssertFalse(app.buttons["create-chat"].exists)
+        XCTAssertFalse(element("chat-search", in: app).exists)
+        XCTAssertEqual(search.frame, searchFrame)
+        XCTAssertEqual(create.frame, createFrame)
+
+        activate(element("conversation-Research", in: app))
+        let input = element("message-composer", in: app)
+        let send = app.buttons["send-message"]
+        XCTAssertFalse(send.isEnabled)
+        let text = "Send only on release"
+        activate(input)
+        input.typeText(text)
+        XCTAssertTrue(send.isEnabled)
+        assertActionSize(send)
+        let sendFrame = send.frame
+        addCapture("BotMails before pressing send", in: app)
+        send.coordinate(withNormalizedOffset: center).press(forDuration: 1, thenDragTo: away)
+        XCTAssertEqual(input.value as? String, text)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertFalse(app.staticTexts[text].exists)
+        XCTAssertEqual(send.frame, sendFrame)
+        send.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: text).count, 1)
+        XCTAssertFalse(send.isEnabled)
+    }
+
+    @MainActor
+    func testChatDetailsShowsCurrentFilesAndReturnsToDraft() throws {
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        activate(element("conversation-Research", in: app))
+        let composer = element("message-composer", in: app)
+        activate(composer)
+        composer.typeText("Local draft")
+        // Exercise the menu side of the shared edge, next to the Search target.
+        element("conversation-actions", in: app)
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+        activate(element("chat-details", in: app))
+        let file = element("chat-file-research-checklist", in: app)
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertFalse(element("chat-file-release-notes", in: app).exists)
+        addCapture("BotMails iPhone Chat details", in: app)
+        activate(file)
+        XCTAssertTrue(app.buttons["attachment-save"].waitForExistence(timeout: 5))
+        activate(app.navigationBars.firstMatch.buttons.firstMatch)
+        activate(element("close-chat-details", in: app))
+        XCTAssertEqual(composer.value as? String, "Local draft")
+    }
+
+    @MainActor
+    func testGroupSelectionCancelAndDefaultTitle() throws {
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        activate(element("chat-filter-groups", in: app))
+        openNewChatChooser(in: app)
+        let reader = app.buttons["new-chat-bot-Reader"]
+        let writer = app.buttons["new-chat-bot-Writer"]
+        activate(reader)
+        activate(writer)
+        XCTAssertTrue(element("new-chat-summary", in: app).label.contains("2 Bots"))
+        activate(reader)
+        activate(writer)
+        XCTAssertFalse(app.buttons["create-chat"].isEnabled)
+        activate(app.buttons["cancel-chat"])
+        XCTAssertFalse(element("conversation-Writer", in: app).exists)
+        openNewChatChooser(in: app)
+        activate(writer)
+        activate(app.buttons["create-chat"])
+        XCTAssertTrue(element("message-composer", in: app).waitForExistence(timeout: 10))
+        try backToList(in: app, detail: "Writer 2")
+        XCTAssertTrue(element("conversation-Writer 2", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(element("conversation-Writer", in: app).exists)
+    }
+
+    @MainActor
+    func testAccessibleTypeAndDarkAppearance() {
+        let app = fixtureApp()
+        app.launchArguments += ["-botmails.appearance", "Dark"]
+        app.launchEnvironment["BOTMAILS_UI_TEST_ACCESSIBILITY"] = "1"
+        app.launch()
+        openChats(in: app)
+        let group = element("conversation-Release review", in: app)
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(group.frame.height, 78)
+        addCapture("BotMails accessibility chat list", in: app)
+        activate(group)
+        let composer = element("message-composer", in: app)
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        let send = element("send-message", in: app)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
+        XCTAssertLessThanOrEqual(composer.frame.maxX, send.frame.minX + 1)
+        addCapture("BotMails accessibility conversation", in: app)
+    }
+    #endif
+
+    @MainActor
+    private func assertActionSize(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        #if os(macOS)
+        let minimum: CGFloat = 36
+        #else
+        let minimum: CGFloat = 44
+        #endif
+        let frame = control.frame
+        // Coordinate conversions can report 43.99999999999999 for a 44 pt control.
+        XCTAssertGreaterThanOrEqual(frame.width + 0.001, minimum, "\(control.identifier) width", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(frame.height + 0.001, minimum, "\(control.identifier) height", file: file, line: line)
+    }
 
     @MainActor
     private func openNewChatChooser(in app: XCUIApplication) {
@@ -651,7 +951,14 @@ final class ConversationFlowTests: XCTestCase {
 
     @MainActor
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        #if os(iOS)
+        // A toolbar container may inherit its first child's identifier.
+        if ["conversation-search", "conversation-actions", "toggle-chat-search", "new-chat",
+            "chat-filter-menu"].contains(identifier) {
+            return app.buttons[identifier].firstMatch
+        }
+        #endif
+        return app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
     @MainActor

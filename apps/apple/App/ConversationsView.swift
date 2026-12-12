@@ -6,9 +6,9 @@ import UniformTypeIdentifiers
 struct ConversationsView: View {
     let demo: DemoSession
     @Environment(\.colorScheme) private var colorScheme
-    #if os(iOS)
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    #endif
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var transparency = MailTransparency()
     @State private var selection: UUID?
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     #if os(iOS)
@@ -30,32 +30,33 @@ struct ConversationsView: View {
     @State private var management: MailManagement?
     #endif
     @State private var showingDocumentPicker = false
-    @State private var importedDocument: NativeAttachment?
+    @State private var importOwner: UUID?
+    #if os(macOS)
     @State private var previewDocuments: [NativeAttachment] = []
     @State private var selectedAttachmentID: String?
-    @State private var startedInAttachmentList = false
-    #if os(iOS)
-    @State private var showingAttachmentPreview = false
+    #else
+    @State private var importedDocument: NativeAttachment?
+    @State private var attachmentPresentation: AttachmentPresentation?
+    @State private var inspectedChat: Conversation?
     #endif
     @State private var documentError = false
-    @AppStorage("botmails.appearance") private var appearance = "System"
+    @AppStorage("botmails.appearance") private var appearance = MailAppearance.system
     @AppStorage("botmails.pins") private var pinStorage = ""
     @AppStorage("botmails.readReplies") private var seenReplyStorage = ""
     @AppStorage("botmails.replyAlerts") private var replyAlerts = true
+    @AppStorage("botmails.lastChat") private var lastChat = ""
     @FocusState private var searchFocused: Bool
+    @State private var filter = ChatFilter.all
+
     #if os(macOS)
-    @State private var macLayoutUnit: CGFloat = 1
+    init(demo: DemoSession, initialSelection: UUID? = nil) {
+        self.demo = demo
+        _selection = State(initialValue: initialSelection)
+    }
     #endif
-    @State private var groupsOnly = false
-    @State private var drafts: [UUID: String] = [:]
 
-    private var chrome: Color {
-        colorScheme == .dark ? Color(white: 0.14) : .white
-    }
-
-    private var canvas: Color {
-        colorScheme == .dark ? Color(white: 0.085) : Color(red: 0.969, green: 0.969, blue: 0.953)
-    }
+    private var chrome: Color { MailSurface.chrome.color(for: colorScheme) }
+    private var canvas: Color { MailSurface.canvas.color(for: colorScheme) }
 
     private var outgoing: Color {
         colorScheme == .dark ? Color(white: 0.23) : Color(red: 0.922, green: 0.922, blue: 0.898)
@@ -81,72 +82,92 @@ struct ConversationsView: View {
         pinStorage = "v1," + next.map(\.uuidString).sorted().joined(separator: ",")
     }
 
-    private func unreadReplies(in chat: Conversation) -> [ThreadState.ArchivedReply] {
-        let ids = Set(demo.state.messages.filter { $0.conversationID == chat.id }.flatMap(\.deliveryIDs))
+    private func unreadReplies(in chat: Conversation) -> [ChatHistory.Event] {
         let read = seenReplies
-        return demo.state.replies.filter { ids.contains($0.deliveryID) && !read.contains($0.id) }
+        return demo.timeline(in: chat.id).filter { $0.isReply && !read.contains($0.id) }
     }
 
-    private func markRead(_ chat: Conversation) {
-        let unread = unreadReplies(in: chat)
-        guard !unread.isEmpty else { return }
-        seenReplyStorage = seenReplies.union(unread.map(\.id)).map(\.uuidString).sorted().joined(separator: ",")
+    private func markRead(_ ids: Set<UUID>) {
+        let seen = seenReplies
+        guard !ids.isSubset(of: seen) else { return }
+        seenReplyStorage = seen.union(ids).map(\.uuidString).sorted().joined(separator: ",")
     }
 
     private var unreadConversations: [Conversation] {
-        demo.conversations.filter { !unreadReplies(in: $0).isEmpty }
+        demo.conversations.filter { !unreadReplies(in: $0).isEmpty }.sorted {
+            (unreadReplies(in: $0).last?.date ?? .distantPast) >
+                (unreadReplies(in: $1).last?.date ?? .distantPast)
+        }
     }
 
     private var conversations: [Conversation] {
         let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let visible = groupsOnly ? demo.conversations.filter { $0.bots.count > 1 } : demo.conversations
-        guard !text.isEmpty else { return visible }
-        return visible.filter { conversation in
-            conversation.title.localizedCaseInsensitiveContains(text) ||
-                conversation.bots.contains { $0.name.localizedCaseInsensitiveContains(text) }
+        return demo.conversations.filter { chat in
+            switch filter {
+            case .groups where chat.bots.count < 2: return false
+            case .unread where unreadReplies(in: chat).isEmpty: return false
+            case .drafts where demo.drafts[chat.id]?.canSend != true: return false
+            default: break
+            }
+            return text.isEmpty || chat.title.localizedStandardContains(text) ||
+                chat.bots.contains { $0.name.localizedStandardContains(text) || $0.address.localizedStandardContains(text) }
+        }.sorted {
+            (demo.lastActivity(in: $0.id) ?? .distantPast) > (demo.lastActivity(in: $1.id) ?? .distantPast)
         }
+    }
+
+    private var resumeChat: Conversation? {
+        demo.conversations.first { $0.id.uuidString == lastChat } ?? demo.conversations.first
+    }
+
+    private func revealCreatedChat(_ chat: Conversation) {
+        search = ""
+        searchFocused = false
+        if filter != .groups || chat.bots.count == 1 { filter = .all }
+        open(chat)
     }
 
     var body: some View {
         content
-            .preferredColorScheme(appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil)
+            .mailAppearance(appearance)
+            .onChange(of: selection) { _, id in
+                if let id { lastChat = id.uuidString }
+                demo.flushDrafts()
+                if demo.ready, id != nil { Task { await demo.reloadReceipts() } }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { demo.flushDrafts() }
+                else if demo.ready { Task { await demo.reloadReceipts() } }
+            }
+            .onDisappear { demo.flushDrafts() }
             #if os(macOS)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                demo.flushDrafts()
+            }
             .sheet(item: $quickSheet) { item in
-                switch item {
-                case .directChat, .groupChat:
-                    MacChatCreationSheet(demo: demo, isGroup: item == .groupChat, canvas: canvas, chrome: chrome) { chat in
-                        quickSheet = nil
-                        search = ""
-                        if chat.bots.count == 1 { groupsOnly = false }
-                        open(chat)
-                    }
-                case .bot:
-                    MailBotEditor(demo: demo)
-                        .frame(minWidth: 380, minHeight: 260)
-                case .mailbox:
-                    MacMailboxSetupSheet(canvas: canvas, chrome: chrome)
-                }
+                quickSheetContent(item)
+                    .mailAppearance(appearance)
             }
             #else
-            .sheet(isPresented: $showingNewChat) { newChat }
-            .sheet(item: $management) { managementDetail($0) }
-            #endif
-            #if os(iOS)
-            .fullScreenCover(isPresented: $showingAttachmentPreview, onDismiss: clearAttachments) {
-                NavigationStack {
-                    attachmentPanel
-                        .navigationTitle("Attachments")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("Back", action: goBackFromAttachment)
-                                    .accessibilityIdentifier("attachment-back")
-                            }
-                        }
-                }
+            .sheet(isPresented: $showingNewChat) {
+                newChat.preferredColorScheme(colorScheme)
+            }
+            .sheet(item: $management) { item in
+                // A sheet can retain its last override after a nil preference.
+                // Use the presenting window's resolved scheme for System.
+                managementDetail(item).preferredColorScheme(colorScheme)
+            }
+            .fullScreenCover(item: $attachmentPresentation) { presentation in
+                AttachmentBrowser(documents: presentation.documents)
+                    .preferredColorScheme(colorScheme)
+            }
+            .sheet(item: $inspectedChat) { chat in
+                MobileChatDetails(conversation: chat, documents: attachments(in: chat))
+                    .preferredColorScheme(colorScheme)
             }
             #endif
             .fileImporter(isPresented: $showingDocumentPicker, allowedContentTypes: [.data]) { result in
+                guard let owner = importOwner, selection == owner else { return }
                 do {
                     let document = try NativeAttachment(localFile: result.get())
                     #if os(iOS)
@@ -184,35 +205,43 @@ struct ConversationsView: View {
     }
 
     #if os(macOS)
+    @ViewBuilder
+    private func quickSheetContent(_ item: MacQuickSheet) -> some View {
+        switch item {
+        case .directChat, .groupChat:
+            MacChatCreationSheet(demo: demo, isGroup: item == .groupChat) { chat in
+                quickSheet = nil
+                revealCreatedChat(chat)
+            }
+        case .bot:
+            MailBotEditor(demo: demo)
+        case .mailbox:
+            MacMailboxSetupSheet { _ in demo.refreshMailboxes() }
+        }
+    }
+
     // Keep the approved sidebar and workspace geometry independent of AppKit's
     // sidebar material and split-view toolbar. The window controls remain native.
     private var macWorkspace: some View {
         GeometryReader { viewport in
-            let unit = min(1, max(0.78, viewport.size.width / 1236))
             HStack(spacing: 6) {
                 macSidebar
-                    .frame(width: 318)
+                    .frame(width: min(318, max(246, viewport.size.width * 318 / 1236)))
                     .padding(.leading, 8)
                     .padding(.vertical, 8)
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(width: viewport.size.width / unit, height: viewport.size.height / unit)
-            .scaleEffect(unit, anchor: .topLeading)
-            .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
-            .onAppear { macLayoutUnit = unit }
-            .onChange(of: unit) { _, value in macLayoutUnit = value }
             .sheet(isPresented: $showingSettings) {
                 MacSettingsSheet(
                     appearance: $appearance,
                     replyAlerts: $replyAlerts,
                     demo: demo,
-                    viewport: viewport.size,
-                    canvas: canvas,
-                    chrome: chrome
+                    viewport: viewport.size
                 )
             }
         }
+        .frame(minWidth: 820, minHeight: 480)
         .background(backdrop)
         .ignoresSafeArea(.container, edges: .top)
     }
@@ -223,10 +252,11 @@ struct ConversationsView: View {
             clearAttachments()
             if !wasOpen { chatDetailsOwner = conversation.id }
         } label: {
-            Label("Chat details", systemImage: "info.circle")
-                .labelStyle(.iconOnly)
+            MailActionIcon(symbol: chatDetailsOwner == conversation.id ? "info.circle.fill" : "info.circle")
         }
-        .modifier(MailGlassButton(fallback: chrome))
+        .modifier(MailGlassActions())
+        .accessibilityLabel("Chat details")
+        .accessibilityAddTraits(chatDetailsOwner == conversation.id ? .isSelected : [])
         .help("Chat details")
         .accessibilityIdentifier("mac-chat-details")
     }
@@ -234,12 +264,7 @@ struct ConversationsView: View {
     private var macSidebar: some View {
         VStack(spacing: 0) {
             macListHeader
-            if conversations.isEmpty {
-                ContentUnavailableView.search(text: search)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                conversationList
-            }
+            chatResults
             Button { showingSettings = true } label: {
                 Label("Settings", systemImage: "slider.horizontal.3")
                     .font(.system(size: 13, weight: .semibold))
@@ -253,7 +278,7 @@ struct ConversationsView: View {
         }
         .background {
             let shape = RoundedRectangle(cornerRadius: 23)
-            shape.fill(LinearGradient(colors: [chrome.opacity(0.68), chrome.opacity(0.20)],
+            shape.fill(LinearGradient(colors: transparency.isReduced ? [chrome, chrome] : [chrome.opacity(0.68), chrome.opacity(0.20)],
                                       startPoint: .top, endPoint: .bottom))
                 .overlay {
                     shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.15 : 0.075), lineWidth: 0.7)
@@ -274,27 +299,22 @@ struct ConversationsView: View {
                     chatSearch
                         .onAppear { searchFocused = true }
                         .padding(10)
-                        .modifier(MailGlass(radius: 16, fallback: chrome))
+                        .modifier(MailGlass(radius: 16))
                         .padding(.horizontal, 18)
                         .padding(.top, 6)
                 }
                 chatFilters
-                if conversations.isEmpty {
-                    ContentUnavailableView.search(text: search)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    conversationList
-                }
+                chatResults
             }
             .background(backdrop)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { inboxShortcut }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                MailToolbarGroup(placement: .topBarLeading) { filterMenu }
+                MailToolbarGroup(placement: .topBarTrailing, grouped: true) {
                     Button {
                         showingSearch.toggle()
                         if showingSearch { searchFocused = true } else { search = "" }
                     } label: {
-                        Image(systemName: "magnifyingglass")
+                        MailActionIcon(symbol: "magnifyingglass")
                     }
                     .accessibilityIdentifier("toggle-chat-search")
                     .accessibilityLabel("Search chats")
@@ -339,7 +359,7 @@ struct ConversationsView: View {
                     ToolbarItem(placement: .principal) {
                         conversationHeading(conversation, size: 34)
                     }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
+                    MailToolbarGroup(placement: .topBarTrailing, grouped: true) {
                         conversationSearchButton
                         chatActions(conversation)
                     }
@@ -363,7 +383,6 @@ struct ConversationsView: View {
         #endif
         selection = conversation.id
         compactColumn = .detail
-        markRead(conversation)
     }
 
     private var conversationSearchButton: some View {
@@ -375,11 +394,9 @@ struct ConversationsView: View {
             #endif
             searchFocused = true
         } label: {
-            Label("Search chats", systemImage: "magnifyingglass")
-                .labelStyle(.iconOnly)
+            MailActionIcon(symbol: "magnifyingglass")
         }
         #if os(macOS)
-        .modifier(MailGlassButton(fallback: chrome))
         .help("Search chats")
         #endif
         .accessibilityLabel("Search chats")
@@ -393,11 +410,14 @@ struct ConversationsView: View {
             #endif
             compactColumn = .sidebar
             selection = nil
+            search = ""
+            showingSearch = false
+            filter = .all
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
+            MailActionIcon(symbol: "line.3.horizontal.decrease")
                 .overlay(alignment: .topTrailing) {
                     if replyAlerts, !unreadConversations.isEmpty {
-                        Circle().fill(MailStyle.accent).frame(width: 6, height: 6).offset(x: 3, y: -2)
+                        Circle().fill(MailStyle.accent).frame(width: 7, height: 7).offset(x: -8, y: 7)
                     }
                 }
         }
@@ -416,12 +436,11 @@ struct ConversationsView: View {
                 .disabled(!demo.ready || demo.busy)
             Button("Add mailbox", systemImage: "envelope.badge") { quickSheet = .mailbox }
         } label: {
-            Label("Create", systemImage: "plus")
-                .labelStyle(.iconOnly)
+            MailActionIcon(symbol: "plus")
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .modifier(MailGlassButton(fallback: chrome))
+        .modifier(MailGlassActions())
         .help("Create")
         .accessibilityLabel("Create")
         .accessibilityIdentifier("mac-create-menu")
@@ -429,7 +448,7 @@ struct ConversationsView: View {
         Button {
             beginNewChat()
         } label: {
-            Image(systemName: "plus")
+            MailActionIcon(symbol: "plus")
         }
         .accessibilityLabel("New chat")
         .accessibilityIdentifier("new-chat")
@@ -526,18 +545,23 @@ struct ConversationsView: View {
                     .padding(.top, 61)
                     .padding(.bottom, 8)
                     #endif
-                ForEach(demo.conversations.prefix(1)) { conversation in
+                if !demo.ready, let error = demo.error {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(error)
+                        Button("Try again") { Task { await demo.load() } }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                    }
+                } else if demo.ready, let conversation = resumeChat {
                     Button { open(conversation) } label: {
-                        conversationRow(conversation)
-                            .overlay(alignment: .trailing) {
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                            }
+                        conversationRow(conversation, home: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 16)
                             .background(chrome, in: RoundedRectangle(cornerRadius: 16))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("home-resume")
                 }
             }
             #if os(macOS)
@@ -550,9 +574,9 @@ struct ConversationsView: View {
         .background(backdrop)
         #if os(iOS)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { inboxShortcut }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { openManagement(.settings) } label: { Image(systemName: "slider.horizontal.3") }
+            MailToolbarGroup(placement: .topBarLeading) { inboxShortcut }
+            MailToolbarGroup(placement: .topBarTrailing) {
+                Button { openManagement(.settings) } label: { MailActionIcon(symbol: "slider.horizontal.3") }
                     .accessibilityLabel("Settings")
             }
         }
@@ -564,7 +588,8 @@ struct ConversationsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Manage").font(.largeTitle.weight(.bold))
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
+                                         count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
                           spacing: 12) {
                     ForEach(MailManagement.tiles) { item in
                         Button { openManagement(item) } label: {
@@ -599,9 +624,9 @@ struct ConversationsView: View {
         .navigationTitle("More")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { inboxShortcut }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { openManagement(.settings) } label: { Image(systemName: "slider.horizontal.3") }
+            MailToolbarGroup(placement: .topBarLeading) { inboxShortcut }
+            MailToolbarGroup(placement: .topBarTrailing) {
+                Button { openManagement(.settings) } label: { MailActionIcon(symbol: "slider.horizontal.3") }
                     .accessibilityLabel("Settings")
                     .accessibilityIdentifier("more-settings")
             }
@@ -611,7 +636,7 @@ struct ConversationsView: View {
 
     private var settingsCard: some View {
         VStack(spacing: 0) {
-            settingsRow(.appearance, value: appearance)
+            settingsRow(.appearance, value: appearance.rawValue)
             Divider().padding(.leading, 44)
             settingsRow(.language, value: "English")
         }
@@ -646,69 +671,54 @@ struct ConversationsView: View {
     }
 
     private var managementAttachmentDetail: some View {
-        NativeAttachmentLibrary(documents: NativeAttachment.fixtures + [importedDocument].compactMap { $0 }, chrome: chrome)
+        var entries = demo.conversations.flatMap { chat in
+            attachments(in: chat).map { NativeAttachmentLibrary.Entry(document: $0, source: chat.title) }
+        }
+        if let importedDocument {
+            entries.insert(.init(document: importedDocument, source: "Local preview"), at: 0)
+        }
+        return NativeAttachmentLibrary(documents: entries)
     }
     #endif
-
-    private func documentContent(_ document: NativeAttachment) -> some View {
-        NativeAttachmentPreview(document: document).navigationTitle(document.name)
-    }
 
     private func openAttachments(_ documents: [NativeAttachment]) {
         guard !documents.isEmpty else { return }
         #if os(macOS)
         chatDetailsOwner = nil
-        #endif
         previewDocuments = documents
-        startedInAttachmentList = documents.count > 1
         selectedAttachmentID = documents.count == 1 ? documents.first?.id : nil
-        #if os(iOS)
-        showingAttachmentPreview = true
+        #else
+        attachmentPresentation = AttachmentPresentation(documents: documents)
         #endif
     }
 
+    #if os(macOS)
     private func clearAttachments() {
         previewDocuments = []
         selectedAttachmentID = nil
-        startedInAttachmentList = false
-        #if os(macOS)
         chatDetailsOwner = nil
-        #endif
-    }
-
-    private func goBackFromAttachment() {
-        if startedInAttachmentList && selectedAttachmentID != nil {
-            selectedAttachmentID = nil
-        } else {
-            #if os(iOS)
-            showingAttachmentPreview = false
-            #else
-            clearAttachments()
-            #endif
-        }
     }
 
     private var attachmentPanel: some View {
         VStack(spacing: 0) {
-            #if os(macOS)
             HStack(spacing: 8) {
-                if startedInAttachmentList && selectedAttachmentID != nil {
-                    Button(action: goBackFromAttachment) {
-                        Image(systemName: "chevron.left")
+                if previewDocuments.count > 1 && selectedAttachmentID != nil {
+                    Button { selectedAttachmentID = nil } label: {
+                        MailActionIcon(symbol: "chevron.left", size: 32)
                     }
                     .accessibilityLabel("Back to attachments")
                     .accessibilityIdentifier("attachment-back")
                 }
                 Text("Attachments").font(.headline)
                 Spacer()
-                Button(action: clearAttachments) { Image(systemName: "xmark") }
+                Button(action: clearAttachments) { MailActionIcon(symbol: "xmark", size: 32) }
                     .accessibilityLabel("Close attachments")
                     .accessibilityIdentifier("attachment-close")
             }
-            .buttonStyle(.borderless)
-            .padding(16)
+            .buttonStyle(MailInlineActionStyle())
+            .padding(12)
             Divider()
-            if startedInAttachmentList && selectedAttachmentID != nil {
+            if previewDocuments.count > 1 && selectedAttachmentID != nil {
                 ScrollView(.horizontal) {
                     HStack(spacing: 5) {
                         ForEach(previewDocuments) { document in
@@ -728,7 +738,6 @@ struct ConversationsView: View {
                 .scrollIndicators(.hidden)
                 Divider()
             }
-            #endif
             if let document = previewDocuments.first(where: { $0.id == selectedAttachmentID }) {
                 NativeAttachmentPreview(document: document).id(document.id)
             } else {
@@ -740,15 +749,15 @@ struct ConversationsView: View {
                     .accessibilityIdentifier("attachment-item-\(document.id)")
                 }
                 .scrollContentBackground(.hidden)
-                .accessibilityIdentifier("attachment-list")
             }
         }
         .background(chrome)
     }
+    #endif
 
     #if os(iOS)
     private var canCreateChat: Bool {
-        !chosenBots.isEmpty && !demo.busy
+        !chosenBots.isEmpty && demo.ready && !demo.busy
     }
 
     private func completeNewChat() {
@@ -756,7 +765,7 @@ struct ConversationsView: View {
               let conversation = demo.createConversation(title: chatTitle, botIDs: chosenBots)
         else { return }
         showingNewChat = false
-        open(conversation)
+        revealCreatedChat(conversation)
     }
 
     private var newChat: some View {
@@ -765,9 +774,9 @@ struct ConversationsView: View {
                 Section("Chat name") {
                     TextField("Optional", text: $chatTitle)
                         .accessibilityIdentifier("new-chat-name")
-                        .listRowBackground(chrome)
+                        .listRowBackground(Rectangle().fill(MailSurface.chrome))
                 }
-                Section("Choose bots") {
+                Section {
                     ForEach(demo.bots, id: \.id) { bot in
                         let selected = chosenBots.contains(bot.id)
                         Button {
@@ -776,7 +785,11 @@ struct ConversationsView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 MailBotBadge(names: [bot.name], size: 26)
-                                Text(verbatim: bot.name)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: bot.name)
+                                    Text(verbatim: bot.address).font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
                                 Spacer()
                                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(selected ? MailStyle.accent : Color.secondary)
@@ -787,8 +800,15 @@ struct ConversationsView: View {
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityIdentifier("new-chat-bot-\(bot.name)")
-                        .listRowBackground(chrome)
+                        .listRowBackground(Rectangle().fill(MailSurface.chrome))
                     }
+                } header: {
+                    Text("Choose bots")
+                } footer: {
+                    Text(chosenBots.count > 1
+                         ? "Group chat with \(chosenBots.count) Bots. Each receives a separate demo message."
+                         : "Select one Bot for a direct chat or two or more for a group.")
+                        .accessibilityIdentifier("new-chat-summary")
                 }
                 if let error = demo.error {
                     Text(error).foregroundStyle(.secondary)
@@ -811,15 +831,14 @@ struct ConversationsView: View {
                 }
             }
         }
-        .presentationDetents([.fraction(0.90)])
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.fraction(0.90), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground {
-            if reduceTransparency {
-                canvas
+            let surface = Rectangle().fill(MailSurface.canvas)
+            if transparency.isReduced {
+                surface
             } else {
-                Rectangle()
-                    .fill(.thickMaterial)
-                    .overlay(canvas.opacity(0.72))
+                Rectangle().fill(.thickMaterial).overlay(surface.opacity(0.72))
             }
         }
     }
@@ -827,22 +846,34 @@ struct ConversationsView: View {
 
     private var chatSearch: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(colorScheme == .dark ? Color(white: 0.82) : Color(white: 0.35))
             #if os(macOS)
-            let placeholder = "Search conversations"
+            let placeholder = "Search chats"
             #else
             let placeholder = "Search chats"
             #endif
             TextField(placeholder, text: $search)
                 .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                #endif
                 .focused($searchFocused)
                 .accessibilityIdentifier("chat-search")
             if !search.isEmpty {
                 Button { search = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
+                        #if os(iOS)
+                        .frame(width: 44, height: 44)
+                        #else
+                        .frame(width: 30, height: 30)
+                        #endif
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MailInlineActionStyle())
                 .accessibilityLabel("Clear search")
             }
         }
@@ -861,7 +892,10 @@ struct ConversationsView: View {
             .padding(.bottom, 11)
             HStack {
                 chatSearch
-                Text(groupsOnly ? "Groups" : "⌘ K").font(.system(size: 11)).foregroundStyle(.secondary)
+                if filter == .all && search.isEmpty && !searchFocused {
+                    Text("⌘ K").font(.caption).foregroundStyle(.secondary)
+                }
+                filterMenu
                 Button("Focus search") { searchFocused = true }
                     .keyboardShortcut("k", modifiers: .command)
                     .frame(width: 0, height: 0)
@@ -871,12 +905,14 @@ struct ConversationsView: View {
             .font(.system(size: 13))
             .padding(.horizontal, 13)
             .frame(height: 41)
-            .modifier(MailGlass(radius: 21, fallback: chrome))
+            .modifier(MailGlass(radius: 21))
             .padding(.horizontal, 9)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("mac-chat-search-surface")
             .contextMenu {
-                Button(groupsOnly ? "Show all chats" : "Show groups only") { groupsOnly.toggle() }
+                Button(filter == .groups ? "Show all chats" : "Show groups only") {
+                    filter = filter == .groups ? .all : .groups
+                }
             }
         }
         .padding(.top, 41)
@@ -884,41 +920,124 @@ struct ConversationsView: View {
     }
     #endif
 
-    private var chatFilters: some View {
-        HStack(spacing: 8) {
-            filterButton("All", groups: false)
-            filterButton("Groups", groups: true)
-            Spacer(minLength: 0)
+    private var filterMenu: some View {
+        Menu {
+            Picker("Filter chats", selection: $filter) {
+                ForEach(ChatFilter.allCases, id: \.self) { option in
+                    Label(option.rawValue, systemImage: option.symbol).tag(option)
+                }
+            }
+        } label: {
+            Image(systemName: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                .font(.system(size: MailStyle.actionSize == 44 ? 19 : 16, weight: .medium))
+                .overlay(alignment: .topTrailing) {
+                    #if os(iOS)
+                    if replyAlerts, !unreadConversations.isEmpty, filter == .all {
+                        Circle().fill(MailStyle.accent).frame(width: 6, height: 6).offset(x: 3, y: -2)
+                    }
+                    #endif
+                }
+                #if os(macOS)
+                .frame(width: 32, height: 32).contentShape(Rectangle())
+                #else
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+                #endif
         }
-        .padding(.horizontal, 19)
-        .padding(.bottom, 8)
+        #if os(macOS)
+        .menuStyle(.button)
+        .buttonStyle(MailInlineActionStyle())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Filter chats")
+        #endif
+        .accessibilityLabel("Filter chats")
+        .accessibilityValue(filter.rawValue)
+        .accessibilityIdentifier("chat-filter-menu")
     }
 
-    private func filterButton(_ title: String, groups: Bool) -> some View {
-        let active = groupsOnly == groups
-        return Button {
-            groupsOnly = groups
-        } label: {
-            Text(title)
+    private var chatFilters: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                filterButton(.all)
+                filterButton(.groups)
+                if filter == .unread || filter == .drafts { filterButton(filter) }
+            }
+            .padding(.horizontal, 19)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func filterButton(_ option: ChatFilter) -> some View {
+        let active = filter == option
+        return Button { filter = option } label: {
+            Text(option.rawValue)
                 .font(.subheadline.weight(active ? .semibold : .regular))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
                 .background(active ? outgoing : chrome, in: Capsule())
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MailInlineActionStyle())
         .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityIdentifier(groups ? "chat-filter-groups" : "chat-filter-all")
+        .accessibilityIdentifier("chat-filter-\(option.rawValue.lowercased())")
+    }
+
+    private var chatResults: some View {
+        VStack(spacing: 0) {
+            #if os(macOS)
+            if filter != .all {
+                Button { filter = .all } label: {
+                    Label(filter.rawValue, systemImage: "xmark.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .frame(minHeight: 30)
+                        .background(outgoing, in: Capsule())
+                }
+                .buttonStyle(MailInlineActionStyle())
+                .accessibilityLabel("Show all chats")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.bottom, 10)
+            }
+            #endif
+            conversationList
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if !demo.ready {
+                        if let error = demo.error {
+                            ContentUnavailableView {
+                                Label("Chats unavailable", systemImage: "exclamationmark.triangle")
+                            } description: { Text(error) } actions: {
+                                Button("Try again") { Task { await demo.load() } }
+                            }
+                        } else {
+                            ProgressView("Loading chats")
+                        }
+                    } else if conversations.isEmpty {
+                        ContentUnavailableView {
+                            Label(search.isEmpty ? filter.emptyTitle : "No matching chats", systemImage: filter.symbol)
+                        } description: {
+                            if !search.isEmpty { Text("Search by chat name, Bot name or Bot email.") }
+                        } actions: {
+                            if !search.isEmpty || filter != .all {
+                                Button("Show all chats") { search = ""; filter = .all }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.large)
+                                    .accessibilityIdentifier("reset-chat-filters")
+                            }
+                        }
+                    }
+                }
+        }
     }
 
     @ViewBuilder
     private var conversationList: some View {
-        let favorites = conversations.filter { pinned.contains($0.id) }
-        let unpinned = conversations.filter { !pinned.contains($0.id) }
-        let recent = Array(unpinned.filter { demo.isCustomChat($0.id) }.reversed())
-            + unpinned.filter { !demo.isCustomChat($0.id) }
+        let visible = demo.ready ? conversations : []
+        let pins = pinned
+        let favorites = visible.filter { pins.contains($0.id) }
+        let recent = visible.filter { !pins.contains($0.id) }
         #if os(iOS)
         List(selection: $selection) {
             if !favorites.isEmpty {
@@ -931,6 +1050,8 @@ struct ConversationsView: View {
             }
         }
         .listStyle(.plain)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
         .modifier(MailDisclosureVisibility())
         #else
@@ -984,14 +1105,15 @@ struct ConversationsView: View {
             }
             #else
             Button { open(conversation) } label: {
-                macConversationRow(conversation)
+                conversationRow(conversation)
             }
             #endif
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 9)
-        .background(isPinned || selection == conversation.id ? outgoing : .clear,
+        .background(selection == conversation.id ? outgoing : .clear,
                     in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityAddTraits(selection == conversation.id ? .isSelected : [])
         .accessibilityIdentifier("conversation-\(conversation.title)")
         .contextMenu {
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
@@ -1000,62 +1122,83 @@ struct ConversationsView: View {
         }
     }
 
-    #if os(macOS)
-    private func macConversationRow(_ conversation: Conversation) -> some View {
-        HStack(spacing: 12) {
-            MailBotBadge(names: conversation.bots.map(\.name), size: 32)
-                .frame(width: 32)
+    private func conversationRow(_ chat: Conversation, home: Bool = false) -> some View {
+        let unread = replyAlerts && !unreadReplies(in: chat).isEmpty
+        let draft = demo.drafts[chat.id]
+        let hasDraft = draft?.canSend == true
+        let text = hasDraft ? "Draft: \(draft?.body ?? "")" : preview(for: chat)
+        #if os(macOS)
+        let avatar: CGFloat = home ? 36 : 32
+        let titleFont: Font = .system(size: 14, weight: .semibold)
+        let previewFont: Font = .system(size: 12)
+        #else
+        let avatar: CGFloat = 36
+        let titleFont: Font = .subheadline.weight(.semibold)
+        let previewFont: Font = .footnote
+        #endif
+        return HStack(spacing: 10) {
+            MailBotBadge(names: chat.bots.map(\.name), size: avatar)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: conversation.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                Text(verbatim: preview(for: conversation))
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .lineLimit(1).accessibilityHidden(true)
+                Text(verbatim: chat.title)
+                    .font(titleFont)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                Text(verbatim: text)
+                    .font(previewFont.weight(hasDraft ? .medium : .regular))
+                    .foregroundStyle(hasDraft ? .primary : .secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             }
-            Spacer(minLength: 6)
-            VStack(alignment: .trailing, spacing: 8) {
-                if let date = demo.state.messages.last(where: { $0.conversationID == conversation.id })?.createdAt {
-                    Text(date, format: .dateTime.hour().minute())
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-                if replyAlerts, !unreadReplies(in: conversation).isEmpty {
-                    Circle().fill(MailStyle.accent).frame(width: 7, height: 7)
-                        .accessibilityLabel("Unread replies")
+            Spacer(minLength: 0)
+            if home {
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .trailing, spacing: 7) {
+                    if !dynamicTypeSize.isAccessibilitySize, let date = demo.lastActivity(in: chat.id) {
+                        Text(verbatim: activityTime(date))
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1).fixedSize()
+                    }
+                    if unread {
+                        Circle().fill(MailStyle.accent).frame(width: 7, height: 7)
+                    }
                 }
             }
         }
-        .frame(height: 56)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: chat.title))
+        .accessibilityValue(Text(verbatim: (unread ? "Unread replies. " : "") + text))
     }
-    #endif
 
-    private func conversationRow(_ conversation: Conversation) -> some View {
-        HStack(spacing: 9) {
-            MailBotBadge(names: conversation.bots.map(\.name), size: 36)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: conversation.title)
-                    .font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                Text(verbatim: preview(for: conversation))
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .lineLimit(1).accessibilityHidden(true)
-            }
-            Spacer(minLength: 3)
-            if replyAlerts, !unreadReplies(in: conversation).isEmpty {
-                Circle().fill(MailStyle.accent).frame(width: 7, height: 7)
-                    .accessibilityLabel("Unread replies")
-            }
+    private func activityTime(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
+        if calendar.isDate(date, equalTo: Date(), toGranularity: .weekOfYear) {
+            return date.formatted(.dateTime.weekday(.abbreviated))
         }
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
+        return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     private func preview(for conversation: Conversation) -> String {
-        guard let message = demo.state.messages.last(where: { $0.conversationID == conversation.id })
-        else { return conversation.bots.map(\.name).joined(separator: ", ") }
-        if let reply = demo.state.replies.last(where: { message.deliveryIDs.contains($0.deliveryID) }),
-           let sender = demo.state.deliveries.first(where: { $0.id == reply.deliveryID }) {
-            return "\(sender.bot): \(reply.reply.body)"
+        switch demo.timeline(in: conversation.id).last {
+        case .workRequest(let task):
+            return task.title
+        case .workReply(let task):
+            return task.response.isEmpty ? task.title : task.response
+        case .receipt(let item):
+            return item.answer
+        case .reply(let entry, _):
+            let bot = demo.history.deliveries[entry.deliveryID]?.bot ?? "Bot"
+            return conversation.bots.count == 1 ? entry.reply.body : "\(bot): \(entry.reply.body)"
+        case .message(let message):
+            return "You: \(message.body)"
+        case nil:
+            if conversation.bots.count == 1 && conversation.bots.first?.name == conversation.title {
+                return "No messages yet"
+            }
+            return conversation.bots.map(\.name).joined(separator: ", ")
         }
-        return "You: \(message.body)"
     }
 
     @ViewBuilder
@@ -1063,6 +1206,7 @@ struct ConversationsView: View {
         #if os(macOS)
         HStack(spacing: 0) {
             chat(conversation)
+                .frame(minWidth: 310)
             if chatDetailsOwner == conversation.id {
                 Divider()
                 chatDetails(conversation)
@@ -1070,6 +1214,7 @@ struct ConversationsView: View {
                 Divider()
                 attachmentPanel
                     .frame(minWidth: 220, idealWidth: 300, maxWidth: 330)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("attachment-rail")
             }
         }
@@ -1087,29 +1232,36 @@ struct ConversationsView: View {
             HStack(spacing: 8) {
                 if active != nil {
                     Button { selectedAttachmentID = nil } label: {
-                        Image(systemName: "chevron.left")
+                        MailActionIcon(symbol: "chevron.left", size: 32)
                     }
                     .accessibilityLabel("Back to chat details")
                     .accessibilityIdentifier("mac-chat-details-back")
                 }
                 Text(active == nil ? "Chat details" : "Attachments").font(.headline)
                 Spacer()
-                Button(action: clearAttachments) { Image(systemName: "xmark") }
+                Button(action: clearAttachments) { MailActionIcon(symbol: "xmark", size: 32) }
                     .accessibilityLabel("Close chat details")
                     .accessibilityIdentifier("mac-chat-details-close")
             }
-            .buttonStyle(.borderless)
-            .padding(16)
+            .buttonStyle(MailInlineActionStyle())
+            .padding(12)
             Divider()
             if let active {
                 NativeAttachmentPreview(document: active).id(active.id)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Attachments")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.bottom, 3)
+                        Text(verbatim: conversation.title).font(.headline)
+                        Text(verbatim: conversation.bots.map(\.name).joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom, 12)
+                        HStack {
+                            Text("Attachments").font(.headline)
+                            Spacer()
+                            Text(documents.count.formatted()).foregroundStyle(.secondary)
+                        }
+                        .padding(.bottom, 6)
                         if documents.isEmpty {
                             Text("No attachments in this chat.")
                                 .font(.caption)
@@ -1133,7 +1285,8 @@ struct ConversationsView: View {
                                     }
                                     .font(.system(size: 12))
                                     .padding(.horizontal, 5)
-                                    .frame(height: 30)
+                                    .frame(height: 32)
+                                    .background(chrome, in: RoundedRectangle(cornerRadius: 9))
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -1149,40 +1302,56 @@ struct ConversationsView: View {
                 .accessibilityIdentifier("mac-chat-attachments")
             }
         }
-        .background(chrome)
+        .background(canvas)
         .frame(minWidth: active == nil ? 240 : 220,
                idealWidth: active == nil ? 240 : 300,
                maxWidth: active == nil ? 240 : 330)
     }
 
-    private func attachments(in conversation: Conversation) -> [NativeAttachment] {
-        var seen: Set<String> = []
-        let messages = demo.state.messages.filter { $0.conversationID == conversation.id }
-        return messages.flatMap { message in
-            demo.state.replies
-                .filter { message.deliveryIDs.contains($0.deliveryID) }
-                .flatMap { fixtureAttachments(message, reply: $0) }
-        }.filter { seen.insert($0.id).inserted }
-    }
     #endif
 
+    private func attachments(in conversation: Conversation) -> [NativeAttachment] {
+        var seen: Set<String> = []
+        return demo.timeline(in: conversation.id).flatMap { event -> [NativeAttachment] in
+            switch event {
+            case .reply(let reply, let message): fixtureAttachments(message, reply: reply)
+            case .receipt(let receipt): savedAttachments(receipt.attachments ?? [], owner: receipt.id)
+            case .workReply(let task): savedAttachments(task.attachments, owner: task.id)
+            case .message, .workRequest: []
+            }
+        }.filter { seen.insert($0.id).inserted }
+    }
+
+    private func savedAttachments(_ files: [SavedAttachment], owner: UUID) -> [NativeAttachment] {
+        guard let folder = demo.receipts.attachmentDirectories[owner] else { return [] }
+        return files.map { NativeAttachment(saved: $0, directory: folder) }
+    }
+
     private func chat(_ conversation: Conversation) -> some View {
-        let messages = demo.state.messages.filter { $0.conversationID == conversation.id }
+        let events = demo.timeline(in: conversation.id)
+        let hasReceipts = demo.receipts.byChat[conversation.id] != nil
         return VStack(spacing: 0) {
             #if os(macOS)
-            HStack(spacing: 12) {
-                conversationHeading(conversation, size: 42)
-                Spacer(minLength: 12)
-                HStack(spacing: 6) {
-                    macChatDetailsButton(conversation)
-                    conversationSearchButton
-                    chatActions(conversation)
+            GeometryReader { geometry in
+                let narrow = geometry.size.width < 500
+                HStack(spacing: narrow ? 4 : 12) {
+                    conversationHeading(conversation, size: narrow ? 0 : 42)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 6) {
+                        macChatDetailsButton(conversation)
+                        HStack(spacing: 0) {
+                            conversationSearchButton
+                            chatActions(conversation)
+                        }
+                        .modifier(MailGlassActions(grouped: true))
+                    }
+                    .fixedSize()
                 }
-                .fixedSize()
+                .padding(.leading, narrow ? 14 : 35)
+                .padding(.trailing, narrow ? 12 : 22)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(height: 83)
-            .padding(.leading, 35)
-            .padding(.trailing, 22)
             Rectangle()
                 .fill(Color.primary.opacity(0.06))
                 .frame(height: 1)
@@ -1193,78 +1362,107 @@ struct ConversationsView: View {
                 Text(error).font(.caption).foregroundStyle(.secondary)
                     .padding(8)
             }
-            GeometryReader { viewport in
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: messageGap) {
-                            if let date = messages.first?.createdAt {
-                                Text(Calendar.current.isDateInToday(date) ? "Today" :
-                                     date.formatted(date: .abbreviated, time: .omitted))
-                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 13).padding(.vertical, 6)
-                                    .background(outgoing, in: Capsule())
-                            }
-                            ForEach(messages) { message in
-                                sentBubble(message)
-                                ForEach(demo.state.replies.filter { message.deliveryIDs.contains($0.deliveryID) }) { entry in
-                                    replyBubble(entry)
-                                    let files = fixtureAttachments(message, reply: entry)
-                                    if !files.isEmpty { attachmentCard(files) }
-                                }
-                            }
-                            Color.clear.frame(height: 1).id("latest-message")
-                        }
-                        .frame(maxWidth: 950)
-                        #if os(macOS)
-                        .padding(.leading, 34)
-                        .padding(.trailing, 33)
-                        .padding(.top, 24)
-                        .padding(.bottom, 18)
-                        #else
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 18)
-                        #endif
-                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
-                    }
-                    .defaultScrollAnchor(messages.count <= 1 ? .top : .bottom)
-                    .scrollIndicators(.hidden)
-                    .onChange(of: messages.last?.id) { _, _ in
-                        proxy.scrollTo("latest-message", anchor: .bottom)
-                    }
-                }
+            if demo.receipts.readFailed && (!conversation.supportsDemoDelivery || hasReceipts) {
+                Label("Some saved receipts couldn’t be loaded.", systemImage: "exclamationmark.circle")
+                    .font(.callout).padding(8)
+                    .accessibilityIdentifier("receipt-load-error")
             }
+            ChatTimeline(
+                events: events,
+                previousCodes: demo.receipts.previousCodes,
+                participants: conversation.bots.map(\.name).joined(separator: " · "),
+                supportsDemoDelivery: conversation.supportsDemoDelivery,
+                canRead: isReadingChat,
+                onRead: markRead,
+                message: sentBubble,
+                reply: { entry, parent in
+                    replyBubble(entry)
+                    let files = fixtureAttachments(parent, reply: entry)
+                    if !files.isEmpty { attachmentCard(files) }
+                },
+                files: { owner, attachments in
+                    let files = savedAttachments(attachments, owner: owner)
+                    if !files.isEmpty { attachmentCard(files, owner: owner) }
+                }
+            )
             .id(conversation.id)
+            if let error = demo.draftError {
+                HStack {
+                    Text(error).font(.caption)
+                    Button("Try again") { demo.flushDrafts() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                }
+                .padding(8)
+            }
+            if !conversation.supportsDemoDelivery {
+                Label(hasReceipts ? "Receipts are read-only. New messages stay in drafts." :
+                      "Draft only. Google sending and sync are unavailable in this preview.", systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .accessibilityIdentifier("chat-draft-only")
+            }
             composer(conversation)
                 .frame(maxWidth: .infinity)
         }
         #if os(iOS)
         .background(backdrop)
         #endif
-        .onAppear { markRead(conversation) }
-        .onChange(of: conversation.id) { _, _ in markRead(conversation) }
-        .onChange(of: demo.state.replies.count) { _, _ in markRead(conversation) }
+    }
+
+    private var isReadingChat: Bool {
+        guard scenePhase == .active, !showingDocumentPicker else { return false }
+        #if os(iOS)
+        return section == .chats && !showingNewChat && management == nil &&
+            attachmentPresentation == nil && inspectedChat == nil
+        #else
+        return !showingSettings && quickSheet == nil
+        #endif
     }
 
     private func conversationHeading(_ conversation: Conversation, size: CGFloat) -> some View {
-        HStack(spacing: 11) {
-            MailBotBadge(names: conversation.bots.map(\.name), size: size)
+        let names = conversation.bots.map(\.name).joined(separator: " · ")
+        return HStack(spacing: 9) {
+            if size > 0 && !dynamicTypeSize.isAccessibilitySize {
+                MailBotBadge(names: conversation.bots.map(\.name), size: size)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: conversation.title)
                     #if os(macOS)
-                    .font(.system(size: 21, weight: .bold))
+                    .font(.system(size: size == 0 ? 16 : 21, weight: .bold))
                     #else
                     .font(.headline.weight(.bold))
                     #endif
-                    .lineLimit(1).accessibilityIdentifier("mac-conversation-header")
+                    .lineLimit(1)
+                    .accessibilityLabel(Text(verbatim: conversation.title))
+                    .accessibilityIdentifier("mac-conversation-header")
                 HStack(spacing: 5) {
-                    Text("Local demo")
-                        .fontWeight(.medium)
-                        .layoutPriority(1)
-                        .accessibilityHint("Messages stay on this device. No email is sent.")
-                        .accessibilityIdentifier("chat-local-demo")
-                    Text("·").accessibilityHidden(true)
-                    Text(verbatim: conversation.bots.map(\.name).joined(separator: " · "))
-                        .accessibilityIdentifier("conversation-participants")
+                    Group {
+                        if conversation.supportsDemoDelivery {
+                            Text("Local demo")
+                                .accessibilityHint("Messages stay on this device. No email is sent.")
+                                .accessibilityIdentifier("chat-local-demo")
+                        } else if demo.receipts.byChat[conversation.id] != nil {
+                            Text("Gmail receipts")
+                                .accessibilityHint("Saved replies are read-only.")
+                                .accessibilityIdentifier("chat-gmail-receipts")
+                        } else {
+                            Text("Draft only")
+                                .accessibilityIdentifier("chat-draft-status")
+                        }
+                    }
+                    .fontWeight(.medium)
+                    .layoutPriority(1)
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: "· \(names)").fixedSize()
+                        Text("· \(conversation.bots.count) \(conversation.bots.count == 1 ? "Bot" : "Bots")").fixedSize()
+                        EmptyView()
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: names))
+                    .accessibilityIdentifier("conversation-participants")
                 }
                 #if os(macOS)
                 .font(.system(size: 13))
@@ -1278,23 +1476,30 @@ struct ConversationsView: View {
 
     private func chatActions(_ conversation: Conversation) -> some View {
         Menu {
-            syncButton
+            #if os(iOS)
+            Button("Chat details", systemImage: "info.circle") { inspectedChat = conversation }
+                .accessibilityIdentifier("chat-details")
+            #endif
+            if conversation.supportsDemoDelivery { syncButton }
+            #if os(macOS)
+            if !conversation.supportsDemoDelivery || demo.receipts.byChat[conversation.id] != nil {
+                Button("Reload saved receipts", systemImage: "arrow.clockwise") {
+                    Task { await demo.reloadReceipts() }
+                }
+                .accessibilityIdentifier("reload-receipts")
+                .disabled(!demo.ready)
+            }
+            #endif
             let isPinned = pinned.contains(conversation.id)
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
                 togglePin(conversation.id)
             }
         } label: {
-            #if os(macOS)
-            Label("Conversation options", systemImage: "ellipsis")
-                .labelStyle(.iconOnly)
-            #else
-            Image(systemName: "ellipsis").font(.system(size: 16, weight: .medium))
-            #endif
+            MailActionIcon(symbol: "ellipsis")
         }
         #if os(macOS)
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .modifier(MailGlassButton(fallback: chrome))
         .help("Conversation options")
         #endif
         .accessibilityLabel("Conversation options")
@@ -1302,18 +1507,18 @@ struct ConversationsView: View {
     }
 
     private func fixtureAttachments(_ message: ThreadState.Message, reply: ThreadState.ArchivedReply) -> [NativeAttachment] {
-        guard demo.state.deliveries.first(where: { $0.id == reply.deliveryID })?.bot == "Reader" else { return [] }
-        if message.id == demo.state.messages.first?.id && message.body == DemoSession.releaseTask {
+        guard demo.history.deliveries[reply.deliveryID]?.bot == "Reader",
+              message.id == demo.history.events[message.conversationID]?.first?.id else { return [] }
+        if message.conversationID == demo.conversations.first?.id, message.body == DemoSession.releaseTask {
             return [.releaseNotes]
         }
-        if message.id == demo.state.messages.first(where: { $0.conversationID == message.conversationID })?.id,
-           message.body == DemoSession.researchTask {
+        if message.conversationID == demo.conversations.dropFirst().first?.id, message.body == DemoSession.researchTask {
             return NativeAttachment.releaseBundle
         }
         return []
     }
 
-    private func attachmentCard(_ documents: [NativeAttachment]) -> some View {
+    private func attachmentCard(_ documents: [NativeAttachment], owner: UUID? = nil) -> some View {
         #if os(macOS)
         let width: CGFloat = 286
         let height: CGFloat = 36
@@ -1345,7 +1550,8 @@ struct ConversationsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier(documents.count == 1 ? "release-attachment" : "attachment-bundle")
+            .accessibilityIdentifier(owner.map { "receipt-attachment-\($0.uuidString)" }
+                ?? (documents.count == 1 ? "release-attachment" : "attachment-bundle"))
             Spacer(minLength: 8)
         }
         .padding(.leading, indent)
@@ -1361,7 +1567,7 @@ struct ConversationsView: View {
     }
 
     private func sentBubble(_ message: ThreadState.Message) -> some View {
-        let items = demo.state.deliveries.filter { message.deliveryIDs.contains($0.id) }
+        let items = message.deliveryIDs.compactMap { demo.history.deliveries[$0] }
         return HStack(alignment: .top) {
             Spacer(minLength: 38)
             VStack(alignment: .trailing, spacing: 8) {
@@ -1391,7 +1597,7 @@ struct ConversationsView: View {
                             ForEach(items) { delivery in deliveryLabel(delivery) }
                         }
                     }
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .background(outgoing, in: RoundedRectangle(cornerRadius: 15))
@@ -1405,8 +1611,6 @@ struct ConversationsView: View {
             #endif
         }
     }
-
-    private var messageGap: CGFloat { 18 }
 
     private func deliveryLabel(_ delivery: Delivery) -> some View {
         HStack(spacing: 5) {
@@ -1427,23 +1631,24 @@ struct ConversationsView: View {
         } label: {
             Text("Retry")
                 .fontWeight(.semibold)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(chrome, in: Capsule())
+                .padding(.horizontal, 14)
                 #if os(macOS)
-                .frame(minWidth: 44, minHeight: 27)
+                .frame(minWidth: 72, minHeight: 32)
                 #else
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(minWidth: 80, minHeight: 40)
                 #endif
+                .background(chrome, in: Capsule())
+                .frame(minHeight: MailStyle.actionSize)
                 .contentShape(Rectangle())
         }
         .disabled(demo.busy)
-        .buttonStyle(.plain)
+        .buttonStyle(MailInlineActionStyle())
+        .accessibilityLabel(Text(verbatim: "Retry \(delivery.bot)"))
         .accessibilityIdentifier("retry-\(delivery.bot)")
     }
 
     private func replyBubble(_ entry: ThreadState.ArchivedReply) -> some View {
-        let botName = demo.state.deliveries.first { $0.id == entry.deliveryID }?.bot ?? "Bot"
+        let botName = demo.history.deliveries[entry.deliveryID]?.bot ?? "Bot"
         #if os(macOS)
         let avatar: CGFloat = 39
         let spacing: CGFloat = 15
@@ -1458,7 +1663,8 @@ struct ConversationsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: botName)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(colorScheme == .dark ? Color.green : Color(red: 0.27, green: 0.40, blue: 0.28))
+                    .foregroundStyle(colorScheme == .dark ? Color(red: 0.72, green: 0.83, blue: 0.70)
+                                     : Color(red: 0.27, green: 0.40, blue: 0.28))
                 // Incoming mail is always inert text.
                 Text(verbatim: entry.reply.body)
                     #if os(macOS)
@@ -1482,30 +1688,29 @@ struct ConversationsView: View {
         }
     }
 
-    private var composerControlSize: CGFloat {
-        #if os(macOS)
-        36
-        #else
-        44
-        #endif
-    }
-
     private func composer(_ conversation: Conversation) -> some View {
+        let prompt: LocalizedStringKey = conversation.supportsDemoDelivery ? "Demo message" : "Write a draft"
         let draft = Binding(
-            get: { drafts[conversation.id, default: ""] },
-            set: { drafts[conversation.id] = $0 }
+            get: { demo.drafts[conversation.id]?.body ?? "" },
+            set: { demo.editDraft($0, in: conversation.id) }
         )
         return HStack(alignment: .center, spacing: 0) {
-            Button { showingDocumentPicker = true } label: {
-                Image(systemName: "plus")
-                    .frame(width: composerControlSize, height: composerControlSize)
-                    .contentShape(Rectangle())
+            Button {
+                importOwner = conversation.id
+                showingDocumentPicker = true
+            } label: {
+                MailActionIcon(symbol: "plus")
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(MailInlineActionStyle())
+            .help("Preview a local file without sending it")
             .accessibilityLabel("Preview a local file")
             .accessibilityIdentifier("composer-attach")
-            TextField("Try a message locally…", text: draft, axis: .vertical)
+            TextField(prompt, text: draft,
+                      prompt: Text(prompt).foregroundColor(colorScheme == .dark
+                          ? Color(white: 0.73) : Color(white: 0.39)), axis: .vertical)
                 .accessibilityIdentifier("message-composer")
+                .disabled(!demo.ready)
+                .id(conversation.id)
                 .textFieldStyle(.plain)
                 .lineLimit(1...6)
                 #if os(macOS)
@@ -1513,39 +1718,25 @@ struct ConversationsView: View {
                 #endif
                 .padding(.vertical, 7)
             Button {
-                let body = draft.wrappedValue
-                Task {
-                    if await demo.send(body, in: conversation), draft.wrappedValue == body {
-                        draft.wrappedValue = ""
-                    }
-                }
+                guard let submitted = demo.drafts[conversation.id] else { return }
+                Task { await demo.send(submitted) }
             } label: {
                 Label("Send demo message", systemImage: "arrow.up")
                     .labelStyle(.iconOnly)
-                    .font(.system(size: 15, weight: .semibold))
-                    #if os(iOS)
-                    // Size the Button's label, not an inert wrapper around the styled control.
-                    .frame(minWidth: composerControlSize, minHeight: composerControlSize)
-                    .contentShape(Rectangle())
-                    #endif
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.circle)
-            .tint(MailStyle.accent)
-            #if os(macOS)
-            .frame(width: composerControlSize, height: composerControlSize)
-            #else
-            .controlSize(.small)
-            #endif
-            .help("Send locally without emailing a bot")
-            .accessibilityLabel("Send demo message")
+            .buttonStyle(MailSendStyle())
+            .help(conversation.supportsDemoDelivery ? "Send locally without emailing a bot" : "Google sending is unavailable in this preview.")
+            .accessibilityLabel(conversation.supportsDemoDelivery ? "Send demo message" : "Send unavailable")
             .accessibilityIdentifier("send-message")
             #if os(macOS)
             .keyboardShortcut(.return, modifiers: .command)
             #endif
-            .disabled(!demo.ready || demo.busy || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!conversation.supportsDemoDelivery || !demo.ready || demo.busy ||
+                      demo.drafts[conversation.id]?.canSend != true)
         }
-        .modifier(MailComposerSurface(fallback: chrome))
+        .modifier(MailComposerSurface())
         .frame(maxWidth: 950)
         #if os(macOS)
         .padding(.leading, 34)
@@ -1586,6 +1777,28 @@ private struct ChatWindowTitle: ViewModifier {
         #else
         content.navigationTitle(title)
         #endif
+    }
+}
+
+private enum ChatFilter: String, CaseIterable {
+    case all = "All", groups = "Groups", unread = "Unread", drafts = "Drafts"
+
+    var symbol: String {
+        switch self {
+        case .all: "bubble.left.and.bubble.right"
+        case .groups: "person.2"
+        case .unread: "envelope.badge"
+        case .drafts: "square.and.pencil"
+        }
+    }
+
+    var emptyTitle: String {
+        switch self {
+        case .all: "No chats"
+        case .groups: "No group chats"
+        case .unread: "No unread replies"
+        case .drafts: "No drafts"
+        }
     }
 }
 

@@ -7,6 +7,8 @@ let package = Package(
     products: [.library(name: "BotMailsCore", targets: ["BotMailsCore"])],
     targets: [
         .target(name: "BotMailsCore"),
+        .target(name: "BotMailsDemo", dependencies: ["BotMailsCore"], path: "App/Model"),
         .testTarget(name: "BotMailsCoreTests", dependencies: ["BotMailsCore"]),
+        .testTarget(name: "BotMailsDemoTests", dependencies: ["BotMailsDemo", "BotMailsCore"]),
     ]
 )

@@ -105,7 +105,7 @@ private let group = Conversation(title: "Release", bots: [a, b, a])
         )
     }
     for invalid in [
-        reply(references: [other.messageID]), reply(subject: later.subject),
+        reply(references: [other.messageID]), reply(subject: other.subject),
         reply(mailbox: b.sender), reply(from: "other@example.test"),
         reply(parent: "<unknown@example.test>", references: [first.messageID]),
     ] {
@@ -114,7 +114,12 @@ private let group = Conversation(title: "Release", bots: [a, b, a])
     }
     #expect(state.replies.isEmpty)
     #expect(state.deliveries.allSatisfy { $0.state == .sent })
-    let archived = state.ingest(reply(references: [later.messageID, first.messageID]))
+    #expect(first.subject == later.subject && other.subject != first.subject)
+    let ambiguous = Reply(id: "tag", mailbox: a.sender, from: a.address, references: [], body: "Result",
+                          subject: first.subject)
+    let acceptedAmbiguous = state.ingest(ambiguous)
+    #expect(!acceptedAmbiguous)
+    let archived = state.ingest(reply(references: [later.messageID, first.messageID], subject: first.subject))
     #expect(archived)
     #expect(state.replies.first?.deliveryID == first.id)
     #expect(state.deliveries.map(\.state) == [.replied, .sent, .sent])
@@ -125,4 +130,25 @@ private let group = Conversation(title: "Release", bots: [a, b, a])
     let reply = try JSONDecoder().decode(Reply.self, from: Data(old.utf8))
     #expect(reply.inReplyTo == nil)
     #expect(reply.references == ["<task@example.test>"])
+}
+
+@Test func historyKeepsLegacyRepliesWithTheirOriginalTask() throws {
+    let chat = Conversation(title: "Legacy", bots: [a])
+    var state = ThreadState()
+    let first = try #require(state.enqueue("First", in: chat).first)
+    state.finish(first.id, .accepted)
+    let archived = state.ingest(Reply(id: "old", mailbox: first.sender, from: first.recipient,
+                                      references: [first.messageID], body: "Review"))
+    #expect(archived)
+    _ = state.enqueue("Second", in: chat)
+    let data = try JSONEncoder().encode(state)
+    var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var replies = try #require(object["replies"] as? [[String: Any]])
+    replies[0].removeValue(forKey: "archivedAt")
+    object["replies"] = replies
+    let old = try JSONSerialization.data(withJSONObject: object)
+    let restored = try JSONDecoder().decode(ThreadState.self, from: old)
+    let history = ChatHistory(restored)
+    #expect(history.events[chat.id]?.map(\.id) == [state.messages[0].id, state.replies[0].id, state.messages[1].id])
+    #expect(history.replies[chat.id]?.first?.archivedAt == nil)
 }

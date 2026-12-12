@@ -27,6 +27,7 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         TARGETED_DEVICE_FAMILY: "1,2"
   BotMailsUITests:
     type: bundle.ui-testing
@@ -38,7 +39,33 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ferqx.botmails.uitests
         TEST_TARGET_NAME: BotMails
+  BotMailsReplyCheck:
+    type: tool
+    platform: macOS
+    sources:
+      - App/MacGmailAuthorization.swift
+      - Tools/ReplyCheck
+    dependencies:
+      - package: BotMailsCore
+  BotMailsOffscreen:
+    type: tool
+    platform: macOS
+    sources:
+      - path: App
+        excludes: [BotMailsApp.swift]
+      - Tests/MacOffscreen
+      - Tests/BotMailsDemoTests/ReceiptFixture.swift
+    dependencies:
+      - package: BotMailsCore
 schemes:
+  BotMailsReplyCheck:
+    build:
+      targets:
+        BotMailsReplyCheck: all
+  BotMailsOffscreen:
+    build:
+      targets:
+        BotMailsOffscreen: all
   BotMails:
     build:
       targets:
