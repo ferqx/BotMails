@@ -42,6 +42,8 @@ swift test
 xcodegen generate
 ```
 
+Keep the explicit initializers for `ConversationsView`, `MailGlass` and `MailGlassActions` when editing their controls. With Swift 6.3 in Xcode 26.6, the private transparency property can make the synthesized memberwise initializer inaccessible. The app supplies only the view inputs. SwiftUI supplies the accessibility settings.
+
 For an interactive run, open `BotMails.xcodeproj` and select the **BotMails** scheme on My Mac or an iPhone Simulator. The generated project, derived data, test results and local credentials stay outside version control.
 
 ### Background verification

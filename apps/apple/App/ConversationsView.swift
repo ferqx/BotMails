@@ -48,12 +48,10 @@ struct ConversationsView: View {
     @FocusState private var searchFocused: Bool
     @State private var filter = ChatFilter.all
 
-    #if os(macOS)
     init(demo: DemoSession, initialSelection: UUID? = nil) {
         self.demo = demo
         _selection = State(initialValue: initialSelection)
     }
-    #endif
 
     private var chrome: Color { MailSurface.chrome.color(for: colorScheme) }
     private var canvas: Color { MailSurface.canvas.color(for: colorScheme) }

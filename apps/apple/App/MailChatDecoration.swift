@@ -186,6 +186,10 @@ struct MailGlass: ViewModifier {
     private var transparency = MailTransparency()
     let radius: CGFloat
 
+    init(radius: CGFloat) {
+        self.radius = radius
+    }
+
     @ViewBuilder
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .circular)
@@ -320,8 +324,12 @@ private struct MailInteractiveGlass: ButtonStyle {
 /// Share the outline of grouped actions while keeping the interaction on
 /// each Button or Menu. Search fields and text inputs use passive glass.
 struct MailGlassActions: ViewModifier {
-    var grouped = false
+    let grouped: Bool
     private var transparency = MailTransparency()
+
+    init(grouped: Bool = false) {
+        self.grouped = grouped
+    }
 
     @ViewBuilder
     func body(content: Content) -> some View {
