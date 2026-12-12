@@ -32,9 +32,8 @@ struct MacMailboxSetupSheet: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 30, height: 30)
-                        .background(Color.primary.opacity(0.06), in: Circle())
                 }
-                .buttonStyle(.plain)
+                .modifier(MailGlassButton(fallback: chrome))
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("mac-add-mailbox-close")

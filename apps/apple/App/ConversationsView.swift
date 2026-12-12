@@ -215,15 +215,6 @@ struct ConversationsView: View {
         }
         .background(backdrop)
         .ignoresSafeArea(.container, edges: .top)
-        .toolbar {
-            if let conversation = demo.conversations.first(where: { $0.id == selection }) {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    conversationSearchButton
-                    macChatDetailsButton(conversation)
-                    chatActions(conversation)
-                }
-            }
-        }
     }
 
     private func macChatDetailsButton(_ conversation: Conversation) -> some View {
@@ -233,7 +224,9 @@ struct ConversationsView: View {
             if !wasOpen { chatDetailsOwner = conversation.id }
         } label: {
             Label("Chat details", systemImage: "info.circle")
+                .labelStyle(.iconOnly)
         }
+        .modifier(MailGlassButton(fallback: chrome))
         .help("Chat details")
         .accessibilityIdentifier("mac-chat-details")
     }
@@ -386,6 +379,7 @@ struct ConversationsView: View {
                 .labelStyle(.iconOnly)
         }
         #if os(macOS)
+        .modifier(MailGlassButton(fallback: chrome))
         .help("Search chats")
         #endif
         .accessibilityLabel("Search chats")
@@ -1178,7 +1172,13 @@ struct ConversationsView: View {
             #if os(macOS)
             HStack(spacing: 12) {
                 conversationHeading(conversation, size: 42)
-                Spacer()
+                Spacer(minLength: 12)
+                HStack(spacing: 6) {
+                    macChatDetailsButton(conversation)
+                    conversationSearchButton
+                    chatActions(conversation)
+                }
+                .fixedSize()
             }
             .frame(height: 83)
             .padding(.leading, 35)
@@ -1292,7 +1292,9 @@ struct ConversationsView: View {
             #endif
         }
         #if os(macOS)
+        .menuStyle(.button)
         .menuIndicator(.hidden)
+        .modifier(MailGlassButton(fallback: chrome))
         .help("Conversation options")
         #endif
         .accessibilityLabel("Conversation options")
@@ -1488,21 +1490,6 @@ struct ConversationsView: View {
         #endif
     }
 
-    private func composerActionIcon(_ symbol: String) -> some View {
-        #if os(macOS)
-        let diameter: CGFloat = 32
-        #else
-        let diameter: CGFloat = 36
-        #endif
-        return Image(systemName: symbol)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: diameter, height: diameter)
-            .background(MailStyle.accent, in: Circle())
-            .frame(width: composerControlSize, height: composerControlSize)
-            .contentShape(Rectangle())
-    }
-
     private func composer(_ conversation: Conversation) -> some View {
         let draft = Binding(
             get: { drafts[conversation.id, default: ""] },
@@ -1514,8 +1501,9 @@ struct ConversationsView: View {
                     .frame(width: composerControlSize, height: composerControlSize)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityLabel("Preview a local file")
+            .accessibilityIdentifier("composer-attach")
             TextField("Try a message locally…", text: draft, axis: .vertical)
                 .accessibilityIdentifier("message-composer")
                 .textFieldStyle(.plain)
@@ -1532,9 +1520,14 @@ struct ConversationsView: View {
                     }
                 }
             } label: {
-                composerActionIcon("arrow.up")
+                Label("Send demo message", systemImage: "arrow.up")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 15, weight: .semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.circle)
+            .tint(MailStyle.accent)
+            .frame(width: composerControlSize, height: composerControlSize)
             .help("Send locally without emailing a bot")
             .accessibilityLabel("Send demo message")
             .accessibilityIdentifier("send-message")

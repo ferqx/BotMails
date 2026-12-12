@@ -352,8 +352,13 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertTrue(details.exists)
         XCTAssertEqual(details.frame.midY, searchButton.frame.midY, accuracy: 5)
         XCTAssertEqual(options.frame.midY, details.frame.midY, accuracy: 5)
-        XCTAssertLessThan(searchButton.frame.midX, details.frame.midX)
-        XCTAssertLessThan(details.frame.midX, options.frame.midX)
+        XCTAssertLessThan(details.frame.midX, searchButton.frame.midX)
+        XCTAssertLessThan(searchButton.frame.midX, options.frame.midX)
+        let window = app.windows.firstMatch.frame
+        let title = element("mac-conversation-header", in: app).frame
+        XCTAssertGreaterThan(options.frame.midX, window.minX + window.width * 0.90)
+        XCTAssertGreaterThan(details.frame.minX, title.maxX)
+        XCTAssertEqual(options.frame.midY, title.midY, accuracy: 22)
         #endif
         #if os(macOS)
         // Start from the composer rather than relying on the initial focus.
@@ -391,6 +396,7 @@ final class ConversationFlowTests: XCTestCase {
 
         let options = element("conversation-actions", in: app)
         guard options.waitForExistence(timeout: 10) else { return XCTFail("Missing conversation options") }
+        let optionsBeforeDetails = options.frame.midX
         options.coordinate(withNormalizedOffset: center).click()
         XCTAssertTrue(app.menuItems["Refresh demo replies"].waitForExistence(timeout: 5))
         app.typeKey(.escape, modifierFlags: [])
@@ -400,7 +406,10 @@ final class ConversationFlowTests: XCTestCase {
         details.coordinate(withNormalizedOffset: center).click()
         let close = app.buttons["mac-chat-details-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
-        addCapture("BotMails macOS Chat details opened from toolbar", in: app)
+        XCTAssertLessThan(options.frame.midX, optionsBeforeDetails - 30,
+                          "Chat actions should follow the conversation edge, not the window")
+        XCTAssertLessThan(options.frame.maxX, close.frame.minX)
+        addCapture("BotMails macOS Chat details opened from header", in: app)
         details.coordinate(withNormalizedOffset: center).click()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
     }

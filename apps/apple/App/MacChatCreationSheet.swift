@@ -36,8 +36,7 @@ struct MacChatCreationSheet: View {
                         .frame(width: 30, height: 30)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .modifier(MailGlass(radius: 15, fallback: chrome))
+                .modifier(MailGlassButton(fallback: chrome))
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("cancel-chat")
@@ -80,8 +79,7 @@ struct MacChatCreationSheet: View {
                         .frame(height: 32)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .modifier(MailGlass(radius: 16, fallback: chrome))
+                .modifier(MailGlassButton(fallback: chrome))
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canCreate)
                 .fixedSize()

@@ -96,8 +96,16 @@ real attachment transport, and language translation are not part of this preview
 The sidebar **+** opens the creation menu. In a chat, **Search** focuses the
 sidebar search field, **Chat details** toggles the right-side inspector, and
 **Conversation options** opens the Refresh demo replies and Pin/Unpin menu.
-The chat controls use SwiftUI's system window toolbar. macOS controls the
-grouping, hover and press feedback, and menu presentations. The sidebar **+**
-uses a native Menu with the system glass button style on macOS 26 and a native
-bordered fallback on older systems or when Reduce Transparency is enabled.
-The native UI regression tests click the visible controls and check their results.
+On macOS, the chat commands stay at the trailing edge of the chat header, in
+the order Details, Search, More. They follow that edge when the right inspector
+opens, and never sit beside the window controls. The sidebar **+** remains in
+the sidebar header. These are native SwiftUI Buttons and Menus with the system
+glass style on macOS 26, and a bordered fallback on older systems or with
+Reduce Transparency enabled.
+
+New Chat, Settings and Add Mailbox keep their close actions at the sheet's
+top right, using the same native button style. The composer retains a passive
+glass backing and native Attach/Send buttons; on iPhone the navigation bar owns
+its existing trailing actions. Message, attachment and form content stay matte.
+Native UI tests verify both clicking and placement before and after opening
+the Mac inspector; design screenshots should be compared to the resulting native build.
