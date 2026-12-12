@@ -109,3 +109,5 @@ glass backing and native Attach/Send buttons; on iPhone the navigation bar owns
 its existing trailing actions. Message, attachment and form content stay matte.
 Native UI tests verify both clicking and placement before and after opening
 the Mac inspector; design screenshots should be compared to the resulting native build.
+
+On iPhone, verify the composer’s Attach and Send buttons are each at least 44 × 44 pt in the accessibility hierarchy. Capture the compact composer with Send empty and enabled, then tap near the edge of Send and verify exactly one local message is added. This checks the real control, not an outer layout frame.

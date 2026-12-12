@@ -2,6 +2,42 @@ import Foundation
 import XCTest
 
 final class ConversationFlowTests: XCTestCase {
+    #if os(iOS)
+    @MainActor
+    func testComposerSendUsesFullNativeTapTarget() throws {
+        let app = fixtureApp()
+        app.launch()
+        openChats(in: app)
+        activate(element("conversation-Release review", in: app))
+
+        let composer = element("message-composer", in: app)
+        let attach = app.buttons["composer-attach"]
+        let send = app.buttons["send-message"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        XCTAssertTrue(attach.exists)
+        XCTAssertFalse(send.isEnabled)
+        for button in [attach, send] {
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        addCapture("BotMails iPhone composer empty", in: app)
+
+        activate(composer)
+        let message = "Composer edge tap"
+        composer.typeText(message)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(send.isHittable)
+        XCTAssertGreaterThanOrEqual(send.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
+        addCapture("BotMails iPhone composer ready to send", in: app)
+
+        send.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.50)).tap()
+        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1)
+        XCTAssertFalse(send.isEnabled)
+    }
+    #endif
+
     @MainActor
     func testGroupSendRetryAndDraftIsolation() throws {
         let app = fixtureApp()

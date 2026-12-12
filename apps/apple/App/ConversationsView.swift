@@ -1523,11 +1523,20 @@ struct ConversationsView: View {
                 Label("Send demo message", systemImage: "arrow.up")
                     .labelStyle(.iconOnly)
                     .font(.system(size: 15, weight: .semibold))
+                    #if os(iOS)
+                    // Size the Button's label, not an inert wrapper around the styled control.
+                    .frame(minWidth: composerControlSize, minHeight: composerControlSize)
+                    .contentShape(Rectangle())
+                    #endif
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.circle)
             .tint(MailStyle.accent)
+            #if os(macOS)
             .frame(width: composerControlSize, height: composerControlSize)
+            #else
+            .controlSize(.small)
+            #endif
             .help("Send locally without emailing a bot")
             .accessibilityLabel("Send demo message")
             .accessibilityIdentifier("send-message")
