@@ -90,3 +90,11 @@ status bars, safe areas, and Apple's material rendering depend on the platform a
 The offline attachment is a working local preview; it is not an attachment received from Gmail.
 The Notifications tile configures in-app unread indicators only. System mail notifications,
 real attachment transport, and language translation are not part of this preview.
+
+### macOS header controls
+
+The sidebar **+** opens the creation menu. In a chat, **Search** focuses the
+sidebar search field, **Chat details** toggles the right-side inspector, and
+**Conversation options** opens the Refresh demo replies and Pin/Unpin menu.
+The glass backdrop is decorative; pointer feedback and clicks belong to the controls.
+The native UI regression tests click the visible controls and check their results.

@@ -353,14 +353,55 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertLessThan(abs(details.frame.midX - searchButton.frame.midX), 44)
         XCTAssertLessThan(abs(options.frame.midX - details.frame.midX), 44)
         #endif
+        #if os(macOS)
+        // Start from the composer rather than relying on the initial focus.
+        activate(element("message-composer", in: app))
+        // A real click on the header must focus the field; clicking the field
+        // afterward would mask a no-op in the header.
+        searchButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(element("chat-search", in: app).waitForExistence(timeout: 10))
+        app.typeText("research")
+        #else
         activate(searchButton)
         let search = element("chat-search", in: app)
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         activate(search)
         search.typeText("research")
+        #endif
         XCTAssertTrue(element("conversation-Research", in: app).waitForExistence(timeout: 10))
         XCTAssertTrue(element("conversation-Release review", in: app).waitForNonExistence(timeout: 10))
     }
+
+    #if os(macOS)
+    @MainActor
+    func testMacChromeMenusAndDetailsRespondToPointer() {
+        let app = fixtureApp()
+        app.launch()
+        activate(element("conversation-Research", in: app))
+        let center = CGVector(dx: 0.5, dy: 0.5)
+
+        let create = element("mac-create-menu", in: app)
+        guard create.waitForExistence(timeout: 10) else { return XCTFail("Missing Create menu") }
+        create.coordinate(withNormalizedOffset: center).click()
+        XCTAssertTrue(app.menuItems["New chat"].waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+
+        let options = element("conversation-actions", in: app)
+        guard options.waitForExistence(timeout: 10) else { return XCTFail("Missing conversation options") }
+        options.coordinate(withNormalizedOffset: center).click()
+        XCTAssertTrue(app.menuItems["Refresh demo replies"].waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+
+        let details = app.buttons["mac-chat-details"]
+        guard details.waitForExistence(timeout: 10) else { return XCTFail("Missing chat details") }
+        details.coordinate(withNormalizedOffset: center).click()
+        let close = app.buttons["mac-chat-details-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        addCapture("BotMails macOS Chat details opened from toolbar", in: app)
+        details.coordinate(withNormalizedOffset: center).click()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+    }
+    #endif
 
     @MainActor
     func testNewChatSelectedGlassState() {

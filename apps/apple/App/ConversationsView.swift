@@ -370,7 +370,9 @@ struct ConversationsView: View {
             #endif
         }
         #if os(macOS)
-        .buttonStyle(.plain)
+        .buttonStyle(MacChromePressStyle())
+        .modifier(MacChromeTarget())
+        .help("Search chats")
         #endif
         .accessibilityLabel("Search chats")
         .accessibilityIdentifier("conversation-search")
@@ -415,7 +417,9 @@ struct ConversationsView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .modifier(MailGlass(radius: 18, fallback: chrome))
+        .modifier(MacChromeTarget())
+        .modifier(MacChromeBackground(radius: 18, fallback: chrome))
+        .help("Create")
         .accessibilityLabel("Create")
         .accessibilityIdentifier("mac-create-menu")
         #else
@@ -865,6 +869,12 @@ struct ConversationsView: View {
             .padding(.horizontal, 13)
             .frame(height: 41)
             .modifier(MailGlass(radius: 21, fallback: chrome))
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(searchFocused ? 0.43 : 0), lineWidth: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .padding(.horizontal, 9)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("mac-chat-search-surface")
@@ -1180,13 +1190,14 @@ struct ConversationsView: View {
                             .frame(width: 36, height: 36)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MacChromePressStyle())
+                    .modifier(MacChromeTarget(selected: chatDetailsOwner == conversation.id))
+                    .help("Chat details")
                     .accessibilityLabel("Chat details")
                     .accessibilityIdentifier("mac-chat-details")
                     chatActions(conversation)
-                        .frame(width: 36, height: 36)
                 }
-                .modifier(MailGlass(radius: 18, fallback: chrome))
+                .modifier(MacChromeBackground(radius: 18, fallback: chrome))
             }
             .frame(height: 83)
             .padding(.leading, 35)
@@ -1293,10 +1304,17 @@ struct ConversationsView: View {
             }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 16, weight: .medium))
+            #if os(macOS)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+            #endif
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .fixedSize()
+        .modifier(MacChromeTarget())
+        .help("Conversation options")
         #endif
         .accessibilityLabel("Conversation options")
         .accessibilityIdentifier("conversation-actions")
