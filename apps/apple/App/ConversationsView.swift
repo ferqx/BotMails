@@ -215,6 +215,27 @@ struct ConversationsView: View {
         }
         .background(backdrop)
         .ignoresSafeArea(.container, edges: .top)
+        .toolbar {
+            if let conversation = demo.conversations.first(where: { $0.id == selection }) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    conversationSearchButton
+                    macChatDetailsButton(conversation)
+                    chatActions(conversation)
+                }
+            }
+        }
+    }
+
+    private func macChatDetailsButton(_ conversation: Conversation) -> some View {
+        Button {
+            let wasOpen = chatDetailsOwner == conversation.id
+            clearAttachments()
+            if !wasOpen { chatDetailsOwner = conversation.id }
+        } label: {
+            Label("Chat details", systemImage: "info.circle")
+        }
+        .help("Chat details")
+        .accessibilityIdentifier("mac-chat-details")
     }
 
     private var macSidebar: some View {
@@ -361,17 +382,10 @@ struct ConversationsView: View {
             #endif
             searchFocused = true
         } label: {
-            #if os(macOS)
-            Image(systemName: "magnifyingglass")
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-            #else
-            Image(systemName: "magnifyingglass")
-            #endif
+            Label("Search chats", systemImage: "magnifyingglass")
+                .labelStyle(.iconOnly)
         }
         #if os(macOS)
-        .buttonStyle(MacChromePressStyle())
-        .modifier(MacChromeTarget())
         .help("Search chats")
         #endif
         .accessibilityLabel("Search chats")
@@ -408,17 +422,12 @@ struct ConversationsView: View {
                 .disabled(!demo.ready || demo.busy)
             Button("Add mailbox", systemImage: "envelope.badge") { quickSheet = .mailbox }
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 36, height: 36)
-                .contentShape(Circle())
+            Label("Create", systemImage: "plus")
+                .labelStyle(.iconOnly)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
         .menuIndicator(.hidden)
-        .fixedSize()
-        .modifier(MacChromeTarget())
-        .modifier(MacChromeBackground(radius: 18, fallback: chrome))
+        .modifier(MailGlassButton(fallback: chrome))
         .help("Create")
         .accessibilityLabel("Create")
         .accessibilityIdentifier("mac-create-menu")
@@ -869,12 +878,6 @@ struct ConversationsView: View {
             .padding(.horizontal, 13)
             .frame(height: 41)
             .modifier(MailGlass(radius: 21, fallback: chrome))
-            .overlay {
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(searchFocused ? 0.43 : 0), lineWidth: 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
             .padding(.horizontal, 9)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("mac-chat-search-surface")
@@ -1176,28 +1179,6 @@ struct ConversationsView: View {
             HStack(spacing: 12) {
                 conversationHeading(conversation, size: 42)
                 Spacer()
-                HStack(spacing: 0) {
-                    conversationSearchButton
-                    Button {
-                        if chatDetailsOwner == conversation.id {
-                            clearAttachments()
-                        } else {
-                            clearAttachments()
-                            chatDetailsOwner = conversation.id
-                        }
-                    } label: {
-                        Image(systemName: "info.circle")
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(MacChromePressStyle())
-                    .modifier(MacChromeTarget(selected: chatDetailsOwner == conversation.id))
-                    .help("Chat details")
-                    .accessibilityLabel("Chat details")
-                    .accessibilityIdentifier("mac-chat-details")
-                    chatActions(conversation)
-                }
-                .modifier(MacChromeBackground(radius: 18, fallback: chrome))
             }
             .frame(height: 83)
             .padding(.leading, 35)
@@ -1303,17 +1284,15 @@ struct ConversationsView: View {
                 togglePin(conversation.id)
             }
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 16, weight: .medium))
             #if os(macOS)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
+            Label("Conversation options", systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
+            #else
+            Image(systemName: "ellipsis").font(.system(size: 16, weight: .medium))
             #endif
         }
         #if os(macOS)
-        .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
-        .modifier(MacChromeTarget())
         .help("Conversation options")
         #endif
         .accessibilityLabel("Conversation options")

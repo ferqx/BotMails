@@ -96,5 +96,8 @@ real attachment transport, and language translation are not part of this preview
 The sidebar **+** opens the creation menu. In a chat, **Search** focuses the
 sidebar search field, **Chat details** toggles the right-side inspector, and
 **Conversation options** opens the Refresh demo replies and Pin/Unpin menu.
-The glass backdrop is decorative; pointer feedback and clicks belong to the controls.
+The chat controls use SwiftUI's system window toolbar. macOS controls the
+grouping, hover and press feedback, and menu presentations. The sidebar **+**
+uses a native Menu with the system glass button style on macOS 26 and a native
+bordered fallback on older systems or when Reduce Transparency is enabled.
 The native UI regression tests click the visible controls and check their results.

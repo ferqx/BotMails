@@ -350,8 +350,10 @@ final class ConversationFlowTests: XCTestCase {
         #if os(macOS)
         let details = app.buttons["mac-chat-details"]
         XCTAssertTrue(details.exists)
-        XCTAssertLessThan(abs(details.frame.midX - searchButton.frame.midX), 44)
-        XCTAssertLessThan(abs(options.frame.midX - details.frame.midX), 44)
+        XCTAssertEqual(details.frame.midY, searchButton.frame.midY, accuracy: 5)
+        XCTAssertEqual(options.frame.midY, details.frame.midY, accuracy: 5)
+        XCTAssertLessThan(searchButton.frame.midX, details.frame.midX)
+        XCTAssertLessThan(details.frame.midX, options.frame.midX)
         #endif
         #if os(macOS)
         // Start from the composer rather than relying on the initial focus.
@@ -379,6 +381,7 @@ final class ConversationFlowTests: XCTestCase {
         app.launch()
         activate(element("conversation-Research", in: app))
         let center = CGVector(dx: 0.5, dy: 0.5)
+        addCapture("BotMails macOS system toolbar before interaction", in: app)
 
         let create = element("mac-create-menu", in: app)
         guard create.waitForExistence(timeout: 10) else { return XCTFail("Missing Create menu") }
