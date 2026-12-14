@@ -218,26 +218,40 @@ final class ManagementFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testAppearanceChangesWithoutReopeningSettings() throws {
+    func testAppearanceChangesWithoutReopeningSettings() async throws {
         let app = fixtureApp()
         app.launch()
         openMore(in: app)
         activate(element("more-settings", in: app))
-        activate(element("settings-appearance", in: app))
-        let system = element("settings-appearance-System", in: app)
-        XCTAssertTrue(system.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["English"].waitForExistence(timeout: 10))
+        activate(app.buttons["settings-appearance"])
+        let system = app.buttons["settings-appearance-System"]
+        guard system.waitForExistence(timeout: 10) else {
+            addCapture("BotMails iPhone Appearance navigation failure", in: app)
+            XCTFail("Opening Settings → Appearance did not expose the System action")
+            return
+        }
         let initiallyDark = try isDarkRow(system)
         let opposite = initiallyDark ? "Light" : "Dark"
         for option in [opposite, initiallyDark ? "Dark" : "Light", opposite, "System"] {
-            let item = element("settings-appearance-\(option)", in: app)
+            let item = app.buttons["settings-appearance-\(option)"]
             activate(item)
-            XCTAssertTrue(item.isSelected)
+            XCTAssertTrue(item.wait(for: \.isSelected, toEqual: true, timeout: 5))
             addCapture("BotMails iPhone Appearance \(option)", in: app)
             let expectedDark = option == "System" ? initiallyDark : option == "Dark"
-            XCTAssertEqual(try isDarkRow(system), expectedDark, "\(option) must update the open sheet")
+            let deadline = ContinuousClock.now + .seconds(8)
+            var observedDark: Bool?
+            repeat {
+                if system.exists { observedDark = try isDarkRow(system) }
+                if observedDark == expectedDark { break }
+                try await Task.sleep(for: .milliseconds(250))
+            } while ContinuousClock.now < deadline
+            XCTAssertEqual(observedDark, expectedDark, "\(option) must update the open sheet")
         }
         activate(app.buttons["Done"])
-        XCTAssertTrue(app.staticTexts["System"].waitForExistence(timeout: 5))
+        let appearance = app.buttons["more-preference-appearance"]
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        XCTAssertEqual(appearance.value as? String, "System")
     }
 
     /// The checkmark can change even if the sheet retains its previous colors.
@@ -337,7 +351,9 @@ final class ManagementFlowTests: XCTestCase {
         app.terminate()
         app.launch()
         openMore(in: app)
-        XCTAssertTrue(app.staticTexts["Dark"].waitForExistence(timeout: 10))
+        let savedAppearance = app.buttons["more-preference-appearance"]
+        XCTAssertTrue(savedAppearance.waitForExistence(timeout: 10))
+        XCTAssertEqual(savedAppearance.value as? String, "Dark")
         activate(element("more-bots", in: app))
         XCTAssertTrue(element("manage-bot-Digest", in: app).waitForExistence(timeout: 10))
         activate(app.buttons["Done"])

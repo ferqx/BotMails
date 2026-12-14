@@ -61,10 +61,16 @@ else:
     }
     trap cleanup_device EXIT
     xcrun simctl bootstatus "$device" -b
+    result=0
     xcodebuild -scheme BotMails -destination "platform=iOS Simulator,id=$device" \
-        -derivedDataPath DerivedData/ios -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- \
+        -derivedDataPath DerivedData/ios -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
         -resultBundlePath "$report/iPhone.xcresult" test 2>&1 | tee "$report/iphone.log" |
-        awk '/^Test Case|error:|TEST FAILED|TEST SUCCEEDED/ { print; fflush() }'
+        awk '/^Test Case|error:|TEST FAILED|TEST SUCCEEDED/ { print; fflush() }' || result=$?
+    if [[ -d "$report/iPhone.xcresult" ]]; then
+        xcrun xcresulttool export attachments --path "$report/iPhone.xcresult" --output-path "$report/iPhone" \
+            > "$report/attachments.log" || echo "Could not export iPhone screenshots" >&2
+    fi
+    if (( result != 0 )); then exit "$result"; fi
     xcrun xcresulttool get test-results summary --path "$report/iPhone.xcresult" > "$report/iphone-summary.json"
     python3 -c '
 import json, sys
@@ -91,8 +97,6 @@ if len(copies) != 1 or copies[0].stat().st_size != len(expected) or copies[0].re
     sys.exit("Could not verify the saved original in Files")
 print("Verified Files export", len(expected), "bytes, SHA-256", hashlib.sha256(expected).hexdigest())
 ' "$device" | tee "$report/files-export.log"
-    xcrun xcresulttool export attachments --path "$report/iPhone.xcresult" --output-path "$report/iPhone" \
-        > "$report/attachments.log"
 fi
 shasum -a 256 --check --quiet "$report/sources.sha256"
 echo "Background checks passed. See $report"

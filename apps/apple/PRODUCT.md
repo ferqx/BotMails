@@ -44,6 +44,14 @@ Use neutral conversation surfaces and compact attachments; reserve Liquid Glass 
 | MAIL-08 | Ask one Bot to recall a different value in each of two original threads and return a text file. | Exclude both old values from the outgoing bodies. Verify the sent copies and inbound parents before comparing each recalled value. Check the mail body and downloaded file separately. Distinguish a matching reply from successful recall and a correct file. |
 | MAIL-09 | Run one fictional office assignment and one public research assignment with a follow-up in each original thread. | Send only the approved briefs and wait for each matching direct reply before asking its follow-up. Verify the two separate reference chains and every saved document. Recalculate both budgets independently. Check the research claims against the cited pages and distinguish proposed acceptance cases from executed provider tests. |
 
+## iPhone release order
+
+1. **Simulator, offline:** verify isolated same-Bot chats, draft persistence, per-Bot group retry, settings and unread indicators, and chat-owned attachment previews. The CI runner creates and deletes its own simulator. Save an attachment through the Files picker and compare its original bytes outside the app sandbox; a screenshot of the picker does not prove the file was saved.
+2. **Physical iPhone, controlled Gmail:** connect through iOS OAuth, bind a Bot to the authorized sender, and send from the normal composer. Return to the foreground and verify that each reply arrives once in its own same-Bot conversation after another sync and relaunch. Verify denied/canceled/expired authorization, draft retention, and ambiguous-send recovery without a blind resend. Include HTML-only replies, inline images, identical attachment names with different contents, and one downloaded original verified by digest.
+3. **Expand only after that:** test independent group delivery from different bound accounts, outgoing attachments, and user-visible notification behavior separately. In-app unread is not a system notification; foreground sync is not a guarantee of immediate delivery on a locked iPhone. Outlook and generic IMAP are not enabled by Gmail acceptance.
+
+The current iPhone build uses demo mailboxes; the Mac-only OAuth and command-line Gmail checks are not iPhone release evidence.
+
 ## Release evidence
 
 For two chats with one Bot, assess reply routing (MAIL-03), thread continuity (MAIL-07), recall and task accuracy (MAIL-08, MAIL-09), and file ownership (FILE-02, FILE-03) separately. Verify routing against the original delivery before evaluating the answer. To demonstrate recall, omit the facts being tested from the follow-up. Record which facts the Bot recovered in each thread. A successful exchange establishes recall only for the observed turns.

@@ -145,6 +145,11 @@ final class ConversationFlowTests: XCTestCase {
         activate(summary)
         let save = app.buttons["attachment-save"]
         XCTAssertTrue(save.waitForExistence(timeout: 10))
+        #if os(iOS)
+        XCTAssertTrue(app.staticTexts["Findings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@",
+                      "Document the upgrade path.")).firstMatch.exists)
+        #endif
         #if os(macOS)
         XCTAssertTrue(element("message-composer", in: app).exists)
         let otherTab = app.buttons["attachment-tab-research-checklist"]

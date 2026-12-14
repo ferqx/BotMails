@@ -654,6 +654,9 @@ struct ConversationsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(item.title)
+        .accessibilityValue(value)
+        .accessibilityIdentifier("more-preference-\(item.rawValue)")
     }
 
     private func openManagement(_ item: MailManagement) {
