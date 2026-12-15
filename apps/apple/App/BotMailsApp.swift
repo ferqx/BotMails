@@ -7,16 +7,27 @@ import AppKit
 
 @main
 struct BotMailsApp: App {
-    #if os(macOS)
     @State private var demo = DemoSession(
-        receiptDirectory: MacGoogleAuthorization.isFixture ? nil :
+        receiptDirectory: ProcessInfo.processInfo.environment["BOTMAILS_UI_TEST_PROFILE"] != nil ? nil :
             URL.applicationSupportDirectory.appendingPathComponent("BotMails")
                 .appendingPathComponent(ConversationReceipt.directory),
-        googleAddresses: MacGoogleAuthorization.authorizedMailboxes
+        gmail: {
+            #if os(iOS)
+            #if DEBUG
+            if IOSGoogleMailbox.simulateMail { return PhoneMailFixture.transport }
+            #endif
+            if !IOSGoogleMailbox.fixture { return GmailTransport(tokens: IOSGmailTokens()) }
+            #endif
+            return nil
+        },
+        googleAddresses: {
+            #if os(macOS)
+            try MacGoogleAuthorization.authorizedMailboxes()
+            #else
+            try IOSGoogleMailbox.addresses()
+            #endif
+        }
     )
-    #else
-    @State private var demo = DemoSession()
-    #endif
 
     private let preferences: UserDefaults = {
         guard let profile = ProcessInfo.processInfo.environment["BOTMAILS_UI_TEST_PROFILE"],
@@ -41,7 +52,16 @@ struct BotMailsApp: App {
                 #if DEBUG
                 .modifier(FixtureDisplay())
                 #endif
-                .task { await demo.load() }
+                .task {
+                    await demo.load()
+                    #if DEBUG && os(iOS)
+                    if IOSGoogleMailbox.simulateMail, !demo.conversations.contains(where: { $0.title == "Test inbox" }),
+                       let bot = try? demo.saveBot(id: nil, name: "Test Bot", address: "bot@example.test",
+                                                  sender: "linked@example.test") {
+                        _ = demo.createConversation(title: "Test inbox", botIDs: [bot.id])
+                    }
+                    #endif
+                }
         }
         #if os(macOS)
         .windowStyle(.hiddenTitleBar)

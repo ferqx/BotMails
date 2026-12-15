@@ -1,6 +1,6 @@
 # BotMails for Apple platforms
 
-BotMails runs on iOS 17+ and macOS 14+. **Local demo** conversations use synthetic deliveries and replies. They never open an authorized mailbox, contact a Bot or send a file. On Mac, Google authorization is a separate, optional flow.
+BotMails runs on iOS 17+ and macOS 14+. **Local demo** conversations use synthetic deliveries and replies. They never open an authorized mailbox, contact a Bot or send a file. On each device, Google authorization is a separate, optional flow.
 
 ## Use the preview
 
@@ -11,10 +11,10 @@ BotMails runs on iOS 17+ and macOS 14+. **Local demo** conversations use synthet
 | Filter the list | Open the filter menu at the top left of Chats. | Open the filter menu in the search field. The search field also has a group filter in its context menu. |
 | Inspect files | Conversation options → **Chat details**. Open a file from a message and use Back to return. | **Chat details** opens the right inspector. Switching chats clears the previous preview. |
 | Manage Bots | **More** → **Bots**. | **Settings** → **Bots**, or sidebar **+** → **Add Bot**. |
-| Choose a sending mailbox | Select a sample mailbox in the Bot editor. | In **Add bot** or **Edit bot**, open **Sending mailbox**, choose a Google or demo address, then **Save**. |
+| Choose a sending mailbox | Select a Google or demo address in the Bot editor. | In **Add bot** or **Edit bot**, open **Sending mailbox**, choose a Google or demo address, then **Save**. |
 | Change preferences | **More** → **Settings**. | **Settings** at the bottom of the sidebar opens an attached sheet. Close it with × or Escape. |
 
-**Bot email** is the recipient. **Sending mailbox** is the address assigned to that Bot. On iPhone, **More → Mailboxes** shows each demo address and the Bots using it. The Mac stores its own Google authorizations locally. They do not sync to iPhone.
+**Bot email** is the recipient. **Sending mailbox** is the address assigned to that Bot. On iPhone, **More → Mailboxes** shows Google and demo addresses and the Bots using them. Each device has its own authorizations.
 
 Search matches titles, Bot names and Bot addresses. **All**, **Groups**, **Unread** and **Drafts** work together with search. Pinned chats stay in their own section. Chats within a section are ordered by recent activity, including edits to a draft. **Pick up where you left off** opens the last selected chat.
 
@@ -124,6 +124,21 @@ For the secondary screens, compare [iPhone attachments](https://www.figma.com/de
 
 The original visual references also include Simone Giannangeli’s [iOS](https://www.figma.com/community/file/1371557934947420911/whatsapp-screens-2025-with-meta-ai-ui-for-ios) and [Mac](https://www.figma.com/community/file/1485395366629964492/whatsapp-desktop-ui-for-macos) community UI kits. The BotMails avatars are drawn locally, and native SF Symbols represent actions.
 
+## Google authorization on iPhone
+
+1. Use a Google Cloud project with Gmail API enabled and an **iOS** OAuth client for `com.ferqx.botmails`. If consent is in testing, use an allowed test account.
+2. Open **More → Mailboxes → Add Google mailbox**. Enter the public iOS client ID ending in `.apps.googleusercontent.com`. The app remembers this public ID. Do not paste a desktop client file or a secret.
+3. Choose **Sign in with Google**. The system web session uses the reversed client ID with `:/oauth2redirect`, state validation and PKCE. The app checks both Gmail scopes and reads the profile address before storing the grant in this device’s unlocked-only Keychain.
+4. In **More → Bots**, edit or add a Bot, choose the address under **Sending mailbox** and save. UI test profiles disable sign-in and use no real Keychain accounts.
+
+### Email a Bot from iPhone
+
+- Set a real recipient address on every Bot and bind each to a Google mailbox. A group that mixes Google and demo senders keeps drafts only. The built-in `@botmails.test` recipients are for local use.
+- In **Gmail · Real email**, type a message and tap the arrow. Review every sender → recipient pair. **Cancel** keeps the draft. **Send** commits one message and submits a separate plain-text email per Bot without history or local file previews. Only a confirmed **Not sent** delivery offers **Retry**, using its original addresses. An unknown outcome must not be retried.
+- Tap **Refresh replies** to check original Gmail routes for the selected conversation, including auto-archived replies. Refresh is manual. There is no background polling. A follow-up continues the verified Gmail thread with the matched parent, including after a restart. Missing sent-copy metadata can prevent a follow-up. A new chat or changed binding starts a separate thread.
+- Tap a file below a matched reply or in **Chat details** to download up to 20 MiB from the original account. The preview holds the bytes in memory. Choose **Save original** to keep a copy in Files. Reopening a remote file downloads it again.
+- The app keeps Gmail messages and resource identifiers in a separate private `BotMails/Gmail/journal.json`. The local chat and Bot definitions and unsent drafts are shared with the preview. **Reload saved receipts** reads local summaries only. It does not contact Gmail or transfer Mac records.
+
 ## Google authorization on Mac
 
 1. Enable Gmail API in the Google Cloud project. Use a **Desktop app** OAuth client. For an external app in testing, add the intended account as a test user.
@@ -139,7 +154,7 @@ The original visual references also include Simone Giannangeli’s [iOS](https:/
 
 The editor reads the local authorization list when opened and checks the chosen Google address again on save. This does not test the current grant with Google. If Keychain cannot be read, check access and choose **Retry**. If the address is missing, use **Add mailbox** to reconnect it. An unavailable saved address stays visible. Choosing a different mailbox and saving is an explicit change.
 
-**The app’s composer saves drafts only for chats containing a Google-linked Bot**, including mixed groups. It does not simulate delivery to that Bot or send a partial group message. Chats using only sample mailboxes still work locally. The selected address and its provider are saved with the Bot, while credentials stay in Keychain. Test profiles cannot open Google authorization or access its Keychain entry. General Gmail sending and sync, SMTP/IMAP, on-demand mailbox downloads and iOS authorization remain unavailable. The Mac can preview and export files already downloaded by the controlled checks.
+**The Mac composer saves drafts only for chats containing a Google-linked Bot**, including mixed groups. It does not simulate delivery to that Bot or send a partial group message. Chats using only sample mailboxes still work locally. The selected address and its provider are saved with the Bot, while credentials stay in Keychain. Test profiles cannot open Google authorization or access its Keychain entry. General Gmail sending and sync, SMTP/IMAP, on-demand mailbox downloads and iOS authorization remain unavailable. The Mac can preview and export files already downloaded by the controlled checks.
 
 ## Controlled Mac reply check
 
@@ -209,7 +224,7 @@ The tool verifies the subject, direct parent, reference chain and Gmail thread o
 
 For these code checks, the Mac app reads `receipts.json` and context metadata for its timeline. The view requires a matching conversation UUID and Bot UUID, ignores duplicate copies and suppresses conflicting records. It verifies the attachment's reply ID, conversation ID, length and SHA-256 digest before opening it. Files are stored under `attachments/<reply UUID>/<file UUID>` in the private run directory. Email filenames never determine cache paths. Keep the private directory outside source control and automated tests.
 
-The normal composer still stores Google-linked messages as drafts. These checks do not enable general mailbox sync, arbitrary Gmail downloads, notification delivery or transfer of Mac receipts to iPhone.
+The normal Mac composer still stores Google-linked messages as drafts. These checks do not enable general mailbox sync, arbitrary Gmail downloads, notification delivery or transfer of Mac receipts to iPhone.
 
 ### Office and research tasks
 

@@ -23,14 +23,14 @@ The tables below define acceptance criteria. See the [Apple README](README.md) f
 | FILE-01 | Open a file from a chat, then switch chats. | Show only that chat's attachments. Mac preview stays on the right; iPhone returns to the source chat. Switching clears the old preview. Save Original preserves bytes. Previewing a local file does not send it. |
 | FILE-02 | Receive files of the same name in two replies from the same Bot. | Bind each file to its reply and chat. Show the right bytes in the message and inspector. Allow saving an intact original. Refuse a missing, damaged or mismatched copy. Keep files out of quoted reply text. |
 | FILE-03 | Read a wide CSV and a Markdown checklist in a narrow preview. | Select one CSV record with every field visible or reachable by scrolling. Preserve quoted text and decimal precision. Show supported Markdown tables as individually labeled records. Treat formulas, embedded content and links as inert text. Unsupported tables remain readable as text within the preview limit. Export all original bytes after switching records. |
-| AUTH-01 | Authorize Google on Mac, quit and reopen. | Retain the verified address in Mailboxes and offer it in the Bot editor. Cancel, refusal and incomplete consent create no usable binding. Keep tokens and client secrets out of logs and screenshots. |
+| AUTH-01 | Authorize Google separately on iPhone and Mac, quit and reopen. | Retain the verified address in Mailboxes and offer it in the Bot editor. Cancel, refusal and incomplete consent create no usable binding. Keep tokens and client secrets out of logs and screenshots. |
 | AUTH-02 | Choose a Google mailbox while adding or editing a Bot, save, then reopen. | Both editor entry points list the same accounts as Mailboxes. Recheck the local authorization on save. Show the Bot under its mailbox. Preserve a missing binding, drafts and history. Offer Retry for read errors. Never silently substitute a different sender. |
 | AUTH-03 | Create a Bot with a sample address on iPhone, reassign it and relaunch. | Keep the recipient and sending mailbox labels visible. Save requires a mailbox. List the Bot under its new sender only, together with any other Bots assigned there. A Google authorization on Mac stays local to that Mac. |
-| DEMO-01 | Send or refresh in a local demo chat. | Label local simulation before sending. During the preview, a chat with any Google-linked Bot allows local drafts only. Never simulate a Google delivery or send to a subset of the group. Existing demo retries keep their original routes. |
+| DEMO-01 | Send or refresh in a local demo chat. | Label local simulation before sending. Mixed Google/demo chats and Mac Google chats allow drafts only. On iPhone, review each route before sending an all-Google chat. Never simulate a Google delivery or send to a subset of the group. Existing demo retries keep their original routes. |
 
 Use neutral conversation surfaces and compact attachments; reserve Liquid Glass for floating controls, with an opaque Reduce Transparency fallback.
 
-## Real mail, Mac first
+## Real mail
 
 | ID | User action | Expected outcome |
 | --- | --- | --- |

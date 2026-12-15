@@ -165,6 +165,32 @@ final class ManagementFlowTests: XCTestCase {
     }
     #else
     @MainActor
+    func testGoogleBindingAndIsolatedSignIn() {
+        let app = fixtureApp()
+        app.launchEnvironment["BOTMAILS_UI_TEST_LINKED_GOOGLE"] = "1"
+        app.launch()
+        openMore(in: app)
+        activate(element("more-bots", in: app))
+        activate(element("manage-bot-Reader", in: app))
+        activate(element("bot-edit-mailbox", in: app))
+        activate(app.buttons["linked@example.test"].firstMatch)
+        activate(app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                  "bot-edit-save", "Save")).firstMatch)
+        XCTAssertTrue(element("manage-bot-Reader", in: app).waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        openMore(in: app)
+        activate(element("more-mailboxes", in: app))
+        let account = element("manage-mailbox-linked@example.test", in: app)
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        XCTAssertTrue(account.label.contains("Reader"))
+        activate(element("manage-mailbox-add", in: app))
+        let login = app.buttons["ios-google-sign-in"]
+        XCTAssertTrue(login.waitForExistence(timeout: 5))
+        XCTAssertFalse(login.isEnabled)
+    }
+
+    @MainActor
     func testNewBotAndMailboxReassignmentSurviveRelaunch() {
         let app = fixtureApp()
         let personal = "personal@botmails.test"

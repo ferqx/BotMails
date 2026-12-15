@@ -71,7 +71,7 @@ struct MailManagementSheet<Attachments: View>: View {
     private var mailboxes: some View {
         List {
             Section {
-                ForEach(SendingMailboxes.demo, id: \.self) { sender in
+                ForEach(demo.mailboxes.listedAddresses(for: demo.bots), id: \.self) { sender in
                     let names = demo.bots.filter { $0.sender == sender }.map(\.name)
                     let summary = names.isEmpty ? "No bots use this mailbox." : names.formatted()
                     NavigationLink {
@@ -95,10 +95,18 @@ struct MailManagementSheet<Attachments: View>: View {
             } header: {
                 Text("Sender accounts")
             } footer: {
-                Text("Only demo mailboxes are available here. Google accounts added on a Mac stay on that Mac.")
+                Text("Google accounts stay on this device. Demo mailboxes simulate messages locally.")
                     .foregroundStyle(Color.primary.opacity(0.78))
             }
+            #if os(iOS)
+            Section {
+                NavigationLink("Add Google mailbox") { IOSGoogleSetup(demo: demo) }
+                    .accessibilityIdentifier("manage-mailbox-add")
+                if demo.mailboxes.readFailed { MailboxReadError { demo.refreshMailboxes() } }
+            }
+            #endif
         }
+        .onAppear { demo.refreshMailboxes() }
     }
 
     private func mailboxDetail(_ sender: String) -> some View {
@@ -106,7 +114,7 @@ struct MailManagementSheet<Attachments: View>: View {
         return List {
             Section("Sending mailbox") {
                 LabeledContent("Email", value: sender)
-                LabeledContent("Provider", value: "Not connected")
+                LabeledContent("Provider", value: SendingMailboxes.demo.contains(sender) ? "Local demo" : (demo.mailboxes.google.contains(sender) ? "Google" : "Unavailable"))
             }
             Section("Bots using this mailbox") {
                 if members.isEmpty {
@@ -254,6 +262,7 @@ struct MailBotEditor: View {
         .onAppear { demo.refreshMailboxes() }
         #else
         fields
+            .onAppear { demo.refreshMailboxes() }
             .managementTitle(bot == nil ? "Add bot" : "Edit bot")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { saveButton }
@@ -293,6 +302,7 @@ struct MailBotEditor: View {
             }
 
             #if os(iOS)
+            if demo.mailboxes.readFailed { MailboxReadError(retry: reload) }
             if let error { validationMessage(error) }
             #endif
         }
@@ -306,8 +316,16 @@ struct MailBotEditor: View {
         return Menu {
             Picker("Sending mailbox", selection: $sender) {
                 Text("Select mailbox").tag("")
-                ForEach(demo.mailboxes.available, id: \.self) { address in
-                    Text(verbatim: address).tag(address)
+                if !sender.isEmpty && !demo.mailboxes.includes(sender) {
+                    Text(verbatim: sender).tag(sender).disabled(true)
+                }
+                if !demo.mailboxes.google.isEmpty {
+                    Section("Google") {
+                        ForEach(demo.mailboxes.google, id: \.self) { Text(verbatim: $0).tag($0) }
+                    }
+                }
+                Section("Local demo") {
+                    ForEach(SendingMailboxes.demo, id: \.self) { Text(verbatim: $0).tag($0) }
                 }
             }
             .pickerStyle(.inline)
@@ -345,7 +363,11 @@ struct MailBotEditor: View {
             }
         } else {
             if demo.mailboxes.google.contains(sender) {
+                #if os(iOS)
+                Text("Use a real Bot email address. You’ll confirm the recipients before sending. Mixed demo and Google chats keep drafts only.")
+                #else
                 Text("Chats with this bot save drafts only. This preview can’t send or sync Google mail.")
+                #endif
             } else if !demo.mailboxes.google.isEmpty {
                 Text("Choose your address under Google. Demo mailboxes simulate messages locally.")
             } else {

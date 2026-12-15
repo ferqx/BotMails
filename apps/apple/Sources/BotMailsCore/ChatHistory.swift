@@ -42,14 +42,18 @@ public struct ChatHistory: Sendable {
     public private(set) var replies: [UUID: [ThreadState.ArchivedReply]] = [:]
     public private(set) var latestReplyChatID: UUID?
 
-    public init(_ snapshot: ThreadState) {
-        for delivery in snapshot.deliveries { deliveries[delivery.id] = delivery }
+    public init(_ snapshot: ThreadState, email: ThreadState? = nil) {
+        let sources = [snapshot, email].compactMap { $0 }
+        for delivery in sources.flatMap(\.deliveries) { deliveries[delivery.id] = delivery }
         var parents: [UUID: ThreadState.Message] = [:]
-        for message in snapshot.messages {
+        for message in sources.flatMap(\.messages) {
             events[message.conversationID, default: []].append(.message(message))
             for id in message.deliveryIDs { parents[id] = message }
         }
-        for entry in snapshot.replies {
+        let incoming = sources.flatMap(\.replies)
+        for entry in email == nil ? incoming : incoming.sorted(by: {
+            ($0.archivedAt ?? .distantPast) < ($1.archivedAt ?? .distantPast)
+        }) {
             guard let parent = parents[entry.deliveryID] else { continue }
             let chatID = parent.conversationID
             latestReplyChatID = chatID

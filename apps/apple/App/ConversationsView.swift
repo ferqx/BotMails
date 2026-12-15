@@ -4,6 +4,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ConversationsView: View {
+    private struct EmailConfirmation: Identifiable {
+        let id = UUID()
+        let routes: String
+        let action: @MainActor () -> Void
+    }
+    @State private var emailConfirmation: EmailConfirmation?
     let demo: DemoSession
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -128,6 +134,11 @@ struct ConversationsView: View {
     var body: some View {
         content
             .mailAppearance(appearance)
+            .alert(item: $emailConfirmation) { confirmation in
+                Alert(title: Text("Send real email?"), message: Text(verbatim: confirmation.routes),
+                      primaryButton: .default(Text("Send"), action: confirmation.action),
+                      secondaryButton: .cancel())
+            }
             .onChange(of: selection) { _, id in
                 if let id { lastChat = id.uuidString }
                 demo.flushDrafts()
@@ -160,7 +171,7 @@ struct ConversationsView: View {
                     .preferredColorScheme(colorScheme)
             }
             .sheet(item: $inspectedChat) { chat in
-                MobileChatDetails(conversation: chat, documents: attachments(in: chat))
+                MobileChatDetails(demo: demo, conversation: chat, documents: attachments(in: chat))
                     .preferredColorScheme(colorScheme)
             }
             #endif
@@ -494,7 +505,7 @@ struct ConversationsView: View {
                     Text("What’s on your list?")
                         .font(homeHeroFont)
                         .accessibilityIdentifier("mail-home-title")
-                    Text("Try a task locally. No email is sent.")
+                    Text("Demo chats stay on this device.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -804,7 +815,7 @@ struct ConversationsView: View {
                     Text("Choose bots")
                 } footer: {
                     Text(chosenBots.count > 1
-                         ? "Group chat with \(chosenBots.count) Bots. Each receives a separate demo message."
+                         ? "Group chat with \(chosenBots.count) Bots. Each delivery is private."
                          : "Select one Bot for a direct chat or two or more for a group.")
                         .accessibilityIdentifier("new-chat-summary")
                 }
@@ -1375,6 +1386,9 @@ struct ConversationsView: View {
                 message: sentBubble,
                 reply: { entry, parent in
                     replyBubble(entry)
+                    ForEach(entry.reply.attachments ?? []) { file in
+                        downloadButton(file, entry: entry, chatID: parent.conversationID)
+                    }
                     let files = fixtureAttachments(parent, reply: entry)
                     if !files.isEmpty { attachmentCard(files) }
                 },
@@ -1393,9 +1407,18 @@ struct ConversationsView: View {
                 }
                 .padding(8)
             }
-            if !conversation.supportsDemoDelivery {
+            if demo.canEmail(conversation) {
+                HStack {
+                    if demo.busy { ProgressView() }
+                    Label("Gmail · Real email", systemImage: "envelope")
+                    Spacer()
+                    refreshEmailButton(conversation)
+                }
+                .font(.footnote)
+                .padding(.horizontal, 16)
+            } else if !conversation.supportsDemoDelivery {
                 Label(hasReceipts ? "Receipts are read-only. New messages stay in drafts." :
-                      "Draft only. Google sending and sync are unavailable in this preview.", systemImage: "info.circle")
+                      "Draft only. Email requires an eligible iPhone chat with Google mailboxes and real Bot addresses.", systemImage: "info.circle")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1442,6 +1465,8 @@ struct ConversationsView: View {
                             Text("Local demo")
                                 .accessibilityHint("Messages stay on this device. No email is sent.")
                                 .accessibilityIdentifier("chat-local-demo")
+                        } else if demo.canEmail(conversation) {
+                            Text("Gmail")
                         } else if demo.receipts.byChat[conversation.id] != nil {
                             Text("Gmail receipts")
                                 .accessibilityHint("Saved replies are read-only.")
@@ -1479,7 +1504,9 @@ struct ConversationsView: View {
                 .accessibilityIdentifier("chat-details")
             #endif
             if conversation.supportsDemoDelivery { syncButton }
-            #if os(macOS)
+            if demo.history.deliveries.values.contains(where: {
+                $0.conversationID == conversation.id && !SendingMailboxes.demo.contains($0.sender)
+            }) { refreshEmailButton(conversation) }
             if !conversation.supportsDemoDelivery || demo.receipts.byChat[conversation.id] != nil {
                 Button("Reload saved receipts", systemImage: "arrow.clockwise") {
                     Task { await demo.reloadReceipts() }
@@ -1487,7 +1514,6 @@ struct ConversationsView: View {
                 .accessibilityIdentifier("reload-receipts")
                 .disabled(!demo.ready)
             }
-            #endif
             let isPinned = pinned.contains(conversation.id)
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
                 togglePin(conversation.id)
@@ -1505,7 +1531,8 @@ struct ConversationsView: View {
     }
 
     private func fixtureAttachments(_ message: ThreadState.Message, reply: ThreadState.ArchivedReply) -> [NativeAttachment] {
-        guard demo.history.deliveries[reply.deliveryID]?.bot == "Reader",
+        guard SendingMailboxes.demo.contains(reply.reply.mailbox),
+              demo.history.deliveries[reply.deliveryID]?.bot == "Reader",
               message.id == demo.history.events[message.conversationID]?.first?.id else { return [] }
         if message.conversationID == demo.conversations.first?.id, message.body == DemoSession.releaseTask {
             return [.releaseNotes]
@@ -1553,6 +1580,30 @@ struct ConversationsView: View {
             Spacer(minLength: 8)
         }
         .padding(.leading, indent)
+    }
+
+    private func refreshEmailButton(_ chat: Conversation) -> some View {
+        Button {
+            Task { await demo.refreshEmail(in: chat.id) }
+        } label: {
+            Label("Refresh replies", systemImage: "arrow.clockwise").frame(minHeight: 44)
+        }
+        .disabled(demo.busy)
+        .accessibilityIdentifier("refresh-gmail")
+    }
+
+    private func downloadButton(_ file: ReplyAttachment, entry: ThreadState.ArchivedReply, chatID: UUID) -> some View {
+        Button {
+            Task {
+                guard let bytes = await demo.download(file.id, from: entry.id, in: chatID),
+                      selection == chatID, isReadingChat else { return }
+                openAttachments([NativeAttachment(downloaded: file, bytes: bytes)])
+            }
+        } label: {
+            Label { Text(verbatim: file.name).lineLimit(2) } icon: { Image(systemName: "arrow.down.circle") }
+                .frame(minHeight: 44)
+        }
+        .disabled(demo.busy)
     }
 
     private var syncButton: some View {
@@ -1625,7 +1676,13 @@ struct ConversationsView: View {
 
     private func retryButton(_ delivery: Delivery) -> some View {
         Button {
-            Task { await demo.retry(delivery.id) }
+            if SendingMailboxes.demo.contains(delivery.sender) {
+                Task { await demo.retry(delivery.id) }
+            } else {
+                emailConfirmation = EmailConfirmation(routes: "\(delivery.sender) → \(delivery.recipient)\n\n\(delivery.body)") {
+                    Task { await demo.retryEmail(delivery.id) }
+                }
+            }
         } label: {
             Text("Retry")
                 .fontWeight(.semibold)
@@ -1687,7 +1744,8 @@ struct ConversationsView: View {
     }
 
     private func composer(_ conversation: Conversation) -> some View {
-        let prompt: LocalizedStringKey = conversation.supportsDemoDelivery ? "Demo message" : "Write a draft"
+        let live = demo.canEmail(conversation)
+        let prompt: LocalizedStringKey = conversation.supportsDemoDelivery ? "Demo message" : (live ? "Email message" : "Write a draft")
         let draft = Binding(
             get: { demo.drafts[conversation.id]?.body ?? "" },
             set: { demo.editDraft($0, in: conversation.id) }
@@ -1717,7 +1775,14 @@ struct ConversationsView: View {
                 .padding(.vertical, 7)
             Button {
                 guard let submitted = demo.drafts[conversation.id] else { return }
-                Task { await demo.send(submitted) }
+                if live {
+                    let routes = conversation.bots.map { "\($0.sender) → \($0.address)" }.joined(separator: "\n")
+                    emailConfirmation = EmailConfirmation(routes: routes) {
+                        Task { await demo.sendEmail(submitted, confirmed: conversation) }
+                    }
+                } else {
+                    Task { await demo.send(submitted) }
+                }
             } label: {
                 Label("Send demo message", systemImage: "arrow.up")
                     .labelStyle(.iconOnly)
@@ -1725,13 +1790,13 @@ struct ConversationsView: View {
                     .foregroundStyle(.white)
             }
             .buttonStyle(MailSendStyle())
-            .help(conversation.supportsDemoDelivery ? "Send locally without emailing a bot" : "Google sending is unavailable in this preview.")
-            .accessibilityLabel(conversation.supportsDemoDelivery ? "Send demo message" : "Send unavailable")
+            .help(conversation.supportsDemoDelivery ? "Send locally without emailing a bot" : (live ? "Review email recipients" : "Sending unavailable"))
+            .accessibilityLabel(conversation.supportsDemoDelivery ? "Send demo message" : (live ? "Review and send email" : "Send unavailable"))
             .accessibilityIdentifier("send-message")
             #if os(macOS)
             .keyboardShortcut(.return, modifiers: .command)
             #endif
-            .disabled(!conversation.supportsDemoDelivery || !demo.ready || demo.busy ||
+            .disabled((!conversation.supportsDemoDelivery && !live) || !demo.ready || demo.busy ||
                       demo.drafts[conversation.id]?.canSend != true)
         }
         .modifier(MailComposerSurface())

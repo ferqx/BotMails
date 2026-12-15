@@ -94,3 +94,49 @@ private func fixtureClient() throws -> GmailDesktopClient {
         }
     }
 }
+
+@Test func iosPublicClientChecksCallbackBeforeExchangingCode() async throws {
+    let auth = try GmailIOSAuthorization(clientID: "123-test.apps.googleusercontent.com") { request in
+        if request.url?.host == "gmail.googleapis.com" {
+            return (Data(#"{"emailAddress":"Linked@example.test"}"#.utf8), 200)
+        }
+        let form = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        #expect(!form.contains("client_secret"))
+        #expect(form.contains("redirect_uri=com.googleusercontent.apps.123-test%3A%2Foauth2redirect"))
+        #expect(form.contains("code_verifier=verifier"))
+        return (Data(#"{"access_token":"a","refresh_token":"b","expires_in":3600,"token_type":"Bearer","scope":"https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send"}"#.utf8), 200)
+    }
+    let redirect = "com.googleusercontent.apps.123-test:/oauth2redirect"
+    let url = auth.url(state: "nonce", challenge: "challenge")
+    #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+        URLQueryItem(name: "redirect_uri", value: redirect)) == true)
+    for bad in ["?state=x&code=c", "?state=nonce&code=c&code=d", "?state=nonce&code=c&error=denied", "/other?state=nonce&code=c"] {
+        await #expect(throws: GmailAuthorization.Failure.denied) {
+            try await auth.complete(callback: URL(string: redirect + bad)!, state: "nonce", verifier: "verifier")
+        }
+    }
+    let result = try await auth.complete(callback: URL(string: redirect + "?state=nonce&code=c")!,
+                                         state: "nonce", verifier: "verifier")
+    #expect(result.mailbox == "linked@example.test")
+}
+
+@Test func phoneRenewsExpiredGrantWithoutDesktopSecret() async throws {
+    let auth = try GmailIOSAuthorization(clientID: "123-test.apps.googleusercontent.com") { request in
+        if request.url?.host == "gmail.googleapis.com" {
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer renewed")
+            return (Data(#"{"emailAddress":"linked@example.test"}"#.utf8), 200)
+        }
+        let form = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        #expect(!form.contains("client_secret"))
+        #expect(form.contains("grant_type=refresh_token"))
+        #expect(form.contains("client_id=123-test.apps.googleusercontent.com"))
+        return (Data(#"{"access_token":"renewed","expires_in":3600,"token_type":"Bearer"}"#.utf8), 200)
+    }
+    let old = GmailCredential(mailbox: "linked@example.test", accessToken: "expired",
+                              refreshToken: "test", expiresAt: .distantPast)
+    let account = auth.account(for: old)
+    #expect(try await account.accessToken(for: old.mailbox) == "renewed")
+    await #expect(throws: GmailAuthorization.Failure.invalidMailbox) {
+        try await account.accessToken(for: "other@example.test")
+    }
+}

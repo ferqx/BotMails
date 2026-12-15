@@ -12,6 +12,7 @@ final class DemoSession {
     private(set) var bots: [Bot]
     private let sampleChats: [ChatRecord]
     private let googleAddresses: @MainActor () throws -> [String]
+    private let gmail: @MainActor () -> GmailTransport?
     private let receiptDirectory: URL?
     @ObservationIgnored private var receiptReadID: UUID?
     private(set) var receipts = ReceiptInbox()
@@ -104,13 +105,22 @@ final class DemoSession {
     private var creationDates: [UUID: Date] = [:]
     private let file: URL
     private var journal: DeliveryJournal?
+    private var emailJournal: DeliveryJournal?
+    private let emailFile: URL
     private(set) var history = ChatHistory(ThreadState())
     private(set) var busy = false
     private(set) var ready = false
     private(set) var error: String?
 
+    convenience init(file: URL? = nil, receiptDirectory: URL? = nil,
+                     googleAddresses: @escaping @MainActor () throws -> [String] = { [] }) {
+        self.init(file: file, receiptDirectory: receiptDirectory, gmail: { nil }, googleAddresses: googleAddresses)
+    }
+
     init(file: URL? = nil, receiptDirectory: URL? = nil,
+         gmail: @escaping @MainActor () -> GmailTransport?,
          googleAddresses: @escaping @MainActor () throws -> [String] = { [] }) {
+        self.gmail = gmail
         self.receiptDirectory = receiptDirectory
         self.googleAddresses = googleAddresses
         let reader = Bot(id: UUID(uuidString: "E8B41004-5E5C-4319-9901-3375789DC188")!,
@@ -144,6 +154,9 @@ final class DemoSession {
         } else {
             self.file = root.appendingPathComponent("BotMails/OfflineDemo/journal.json")
         }
+        let profile = file != nil || ProcessInfo.processInfo.environment["BOTMAILS_UI_TEST_PROFILE"] != nil
+            ? self.file.deletingLastPathComponent() : root.appendingPathComponent("BotMails")
+        emailFile = profile.appendingPathComponent("Gmail/journal.json")
     }
 
     func load() async {
@@ -151,12 +164,14 @@ final class DemoSession {
         await perform(failure: "Couldn’t open local chats. Check that your saved files are available.") {
             // One app-scoped session owns this journal; window changes do not reopen it.
             let opened = try DeliveryJournal(file: file)
+            if gmail() != nil { emailJournal = try DeliveryJournal(file: emailFile) }
             journal = opened
             try restoreBots()
             try restoreConversations()
             rebuildConversations()
             let snapshot = await opened.snapshot()
-            drafts = try ChatDrafts(file: draftsFile, messages: snapshot.messages)
+            let live = await emailJournal?.snapshot()
+            drafts = try ChatDrafts(file: draftsFile, messages: snapshot.messages + (live?.messages ?? []))
             if snapshot.messages.isEmpty, let group = conversations.first, group.supportsDemoDelivery {
                 try await opened.send(
                     Self.releaseTask,
@@ -290,21 +305,82 @@ final class DemoSession {
         guard ready, !busy, let journal, draft.canSend,
               let conversation = conversations.first(where: { $0.id == draft.conversationID }),
               conversation.supportsDemoDelivery else { return }
+        await submit(draft, in: conversation, journal: journal, transport: DemoSend(allowWriter: false))
+    }
+
+    func canEmail(_ chat: Conversation) -> Bool {
+        emailJournal != nil && !chat.bots.isEmpty && chat.bots.allSatisfy {
+            GmailAuthorization.normalizedMailbox($0.sender) != nil &&
+            GmailAuthorization.normalizedMailbox($0.address) != nil
+        }
+    }
+
+    func sendEmail(_ draft: ChatDraft, confirmed chat: Conversation) async {
+        guard ready, !busy, let journal = emailJournal, let transport = gmail(), canEmail(chat),
+              draft.canSend, draft.conversationID == chat.id, drafts[chat.id]?.id == draft.id,
+              let current = conversations.first(where: { $0.id == chat.id }),
+              current.bots.elementsEqual(chat.bots, by: {
+                  $0.id == $1.id && $0.sender == $1.sender && $0.address == $1.address
+              }) else { return }
+        refreshMailboxes()
+        guard current.bots.allSatisfy({ mailboxes.google.contains($0.sender) }) else {
+            error = "Reconnect the original Google mailbox. Your draft is still here."
+            return
+        }
+        await submit(draft, in: current, journal: journal, transport: transport)
+    }
+
+    private func submit(_ draft: ChatDraft, in conversation: Conversation, journal: DeliveryJournal,
+                        transport: any MailTransport) async {
         flushDrafts()
-        await perform(failure: "Couldn’t save the demo message. Your draft is still here.") {
+        await perform(failure: "Couldn’t save the message. Your draft is still here.") {
             let ids = try await journal.enqueue(draft, in: conversation)
             guard !ids.isEmpty else { return }
             drafts.didCommit(draft)
             draftsDirty = true
             flushDrafts()
             do {
-                try await journal.dispatch(ids, using: DemoSend(allowWriter: false))
+                try await journal.dispatch(ids, using: transport)
             } catch {
                 self.error = "Message saved. Reopen the app to check delivery status before retrying."
                 return
             }
-            await sync(journal)
+            if conversation.supportsDemoDelivery { await sync(journal) }
         }
+    }
+
+    func refreshEmail(in chatID: UUID) async {
+        guard ready, !busy, let journal = emailJournal, let transport = gmail() else { return }
+        await perform {
+            let snapshot = await journal.snapshot()
+            let inbox = ChatGmailInbox(transport: transport, chatID: chatID, snapshot: snapshot)
+            let report = await journal.sync(using: inbox, conversationID: chatID)
+            if !report.failedMailboxes.isEmpty {
+                error = "Some replies couldn’t be checked. Check your connection and Google account."
+            }
+        }
+    }
+
+    func download(_ fileID: UUID, from replyID: UUID, in chatID: UUID) async -> Data? {
+        guard ready, !busy, let transport = gmail(),
+              let entry = history.replies[chatID]?.first(where: { $0.id == replyID }),
+              let route = history.deliveries[entry.deliveryID],
+              route.sender == entry.reply.mailbox, !SendingMailboxes.demo.contains(route.sender)
+        else { return nil }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do { return try await transport.download(fileID, from: entry) }
+        catch GmailTransport.Failure.fileTooLarge { error = "This attachment exceeds 20 MiB." }
+        catch { self.error = "Couldn’t download the original file. Check the Google account and try again." }
+        return nil
+    }
+
+    func retryEmail(_ id: UUID) async {
+        guard ready, !busy, let journal = emailJournal, let transport = gmail(),
+              let original = history.deliveries[id], original.state == .notSent,
+              !SendingMailboxes.demo.contains(original.sender) else { return }
+        await perform { try await journal.retry(id, using: transport) }
     }
 
     func retry(_ id: UUID) async {
@@ -334,7 +410,9 @@ final class DemoSession {
         defer { busy = false }
         do { try await operation() }
         catch { self.error = failure }
-        if let journal { history = ChatHistory(await journal.snapshot()) }
+        if let journal {
+            history = ChatHistory(await journal.snapshot(), email: await emailJournal?.snapshot())
+        }
     }
 }
 
@@ -421,5 +499,28 @@ enum BotEditError: LocalizedError {
         case .duplicate: "A bot with this email address already exists."
         case .storage: "Could not save the bot. Try again."
         }
+    }
+}
+
+/// Search only the original routes of this chat, including archived replies.
+/// Avoid fetching message bodies for unrelated threads or already archived items.
+private struct ChatGmailInbox: ReplyTransport {
+    let transport: GmailTransport
+    let chatID: UUID
+    let snapshot: ThreadState
+
+    func replies(for mailbox: String, from senders: Set<String>) async throws -> [Reply] {
+        let routes = snapshot.deliveries.filter {
+            $0.conversationID == chatID && $0.sender == mailbox && senders.contains($0.recipient) &&
+                $0.state != .notSent && $0.state != .queued
+        }
+        let ids = Set(routes.map(\.id))
+        let first = snapshot.messages.filter { !ids.isDisjoint(with: $0.deliveryIDs) }
+            .compactMap(\.createdAt).min() ?? .distantPast
+        let threads = routes.compactMap { $0.verifiedThreadID ?? $0.thread?.gmailThreadID }
+        let known = Set(snapshot.replies.filter { $0.reply.mailbox == mailbox }.compactMap { $0.reply.gmailMessageID })
+        return try await transport.chatReplies(mailbox: mailbox, senders: senders,
+            since: first.addingTimeInterval(-300), threadIDs: threads.count == routes.count ? Set(threads) : nil,
+            skipping: known)
     }
 }

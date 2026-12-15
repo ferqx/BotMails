@@ -4,6 +4,39 @@ import XCTest
 final class ConversationFlowTests: XCTestCase {
     #if os(iOS)
     @MainActor
+    func testEmailConfirmationRefreshAndDownload() {
+        let app = fixtureApp()
+        app.launchEnvironment["BOTMAILS_UI_TEST_SIMULATE_MAIL"] = "1"
+        app.launch()
+        openChats(in: app)
+        activate(element("conversation-Test inbox", in: app))
+        let composer = element("message-composer", in: app)
+        activate(composer)
+        composer.typeText("Send a report")
+        activate(app.buttons["send-message"])
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.staticTexts["linked@example.test → bot@example.test"].waitForExistence(timeout: 5))
+        activate(alert.buttons["Cancel"])
+        XCTAssertTrue(app.buttons["send-message"].isEnabled)
+        activate(app.buttons["send-message"])
+        activate(alert.buttons["Send"])
+        XCTAssertTrue(app.staticTexts["Send a report"].waitForExistence(timeout: 10))
+        activate(app.buttons["refresh-gmail"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Report ready"].waitForExistence(timeout: 10))
+        activate(app.buttons["report.txt"].firstMatch)
+        XCTAssertTrue(app.buttons["attachment-save"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Sample content"].firstMatch.waitForExistence(timeout: 10))
+        activate(app.buttons["attachment-back"])
+        activate(element("conversation-actions", in: app))
+        activate(element("chat-details", in: app))
+        let details = element("close-chat-details", in: app)
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        activate(app.buttons["report.txt"].firstMatch)
+        XCTAssertTrue(app.buttons["attachment-save"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Sample content"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testComposerSendUsesFullNativeTapTarget() throws {
         let app = fixtureApp()
         app.launch()

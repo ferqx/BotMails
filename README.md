@@ -2,13 +2,13 @@
 
 BotMails is a native SwiftUI chat client for macOS 14+ and iOS 17+. Each Bot has a bound sending mailbox. A group message produces one independent delivery per Bot, with no shared recipient list or chat history.
 
-## Local preview
+## Chat and email
 
 Create direct or group chats, filter by group, unread replies or drafts, and resume the last chat from Home. Drafts and messages persist separately for each conversation. Preview images, PDFs, Markdown, CSV and text. Select a CSV record to see its fields, or save the original file from the preview.
 
-On Mac, go to **Settings → Bots** and choose **Add bot** or **Edit bot**. Under **Sending mailbox**, select your authorized Google address and choose **Save**. Find the assigned Bots in **Settings → Mailboxes**.
+On iPhone, [connect Google](apps/apple/README.md#google-authorization-on-iphone) under **More → Mailboxes**, then choose **More → Bots**. On Mac, go to **Settings → Bots** and choose **Add bot** or **Edit bot**. Under **Sending mailbox**, select your authorized Google address and choose **Save**. Find the assigned Bots in **Settings → Mailboxes**.
 
-The app saves local drafts for chats that include a Google-linked Bot. **Local demo** mailboxes simulate messages on this device. The preview has no general Gmail sending, inbox sync, on-demand mailbox downloads or system notifications.
+On iPhone, a **Gmail · Real email** chat lets you review the addresses and confirm a text email. Use **Refresh replies** in the chat to check Gmail, then tap a received file to download and save it. Follow-ups continue the verified thread for each Bot. Mixed Google/demo groups and the Mac Google composer keep drafts only. **Local demo** mailboxes simulate messages on this device. There is no background delivery service or system notification support.
 
 ## Multiple chats with one Bot
 

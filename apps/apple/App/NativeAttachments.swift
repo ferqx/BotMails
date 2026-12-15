@@ -19,17 +19,19 @@ struct NativeAttachment: Identifiable, Equatable, Sendable {
 
     private enum Source: Equatable, Sendable {
         case local(Data)
+        case downloaded(Data)
         case received(SavedAttachment, directory: URL)
     }
 
     var isReceived: Bool {
+        if case .downloaded = source { return true }
         if case .received = source { return true }
         return false
     }
 
     func read() throws -> Data {
         switch source {
-        case .local(let data): data
+        case .local(let data), .downloaded(let data): data
         case .received(let file, let directory): try file.read(from: directory)
         }
     }
@@ -72,6 +74,15 @@ struct NativeAttachment: Identifiable, Equatable, Sendable {
         self.source = .local(bytes)
         self.byteCount = bytes.count
         self.type = type
+    }
+
+    init(downloaded file: ReplyAttachment, bytes: Data) {
+        id = file.id.uuidString
+        name = file.name
+        source = .downloaded(bytes)
+        byteCount = bytes.count
+        type = UTType(filenameExtension: (file.name as NSString).pathExtension)
+            ?? UTType(mimeType: file.mimeType) ?? .data
     }
 
     init(saved file: SavedAttachment, directory: URL) {
@@ -207,6 +218,11 @@ struct AttachmentBrowser: View {
 }
 
 struct MobileChatDetails: View {
+    let demo: DemoSession
+    @State private var downloaded: NativeAttachment?
+    private var replies: [ThreadState.ArchivedReply] {
+        (demo.history.replies[conversation.id] ?? []).filter { $0.reply.attachments?.isEmpty == false }
+    }
     let conversation: Conversation
     let documents: [NativeAttachment]
     @Environment(\.dismiss) private var dismiss
@@ -226,12 +242,31 @@ struct MobileChatDetails: View {
                     }
                 } header: { Text(verbatim: conversation.title) }
                 footer: {
-                    Text(conversation.bots.count > 1
-                         ? "Each Bot receives a separate demo message. No email is sent."
-                         : "Local demo. No email is sent.")
+                    if demo.canEmail(conversation) {
+                        Text("Each Bot receives a separate email from its assigned mailbox.")
+                    } else if conversation.supportsDemoDelivery {
+                        Text("Local demo. No email is sent.")
+                    } else {
+                        Text("Draft only. Check the sending mailboxes and Bot addresses.")
+                    }
                 }
                 Section("Attachments") {
-                    if documents.isEmpty {
+                    ForEach(replies) { entry in
+                        ForEach(entry.reply.attachments ?? []) { file in
+                            Button {
+                                Task {
+                                    if let bytes = await demo.download(file.id, from: entry.id, in: conversation.id) {
+                                        downloaded = NativeAttachment(downloaded: file, bytes: bytes)
+                                    }
+                                }
+                            } label: {
+                                Label { Text(verbatim: file.name) } icon: { Image(systemName: "arrow.down.circle") }
+                            }
+                            .disabled(demo.busy)
+                        }
+                    }
+                    if !replies.isEmpty, let error = demo.error { Text(error) }
+                    if documents.isEmpty && replies.isEmpty {
                         Text("No attachments in this chat.").foregroundStyle(.secondary)
                     }
                     ForEach(documents) { document in
@@ -241,6 +276,14 @@ struct MobileChatDetails: View {
                         } label: { NativeAttachmentRow(document: document) }
                         .accessibilityIdentifier("chat-file-\(document.id)")
                     }
+                }
+            }
+            .navigationDestination(isPresented: Binding(
+                get: { downloaded != nil },
+                set: { if !$0 { downloaded = nil } }
+            )) {
+                if let downloaded {
+                    NativeAttachmentPreview(document: downloaded).navigationTitle(downloaded.name)
                 }
             }
             .navigationTitle("Chat details")

@@ -1,6 +1,12 @@
-# Apple verification · 2026-12-12
+# Apple verification
 
 The [product contract](PRODUCT.md) defines acceptance. The [Apple README](README.md#design-verification) links to the editable BotMails frames. This record distinguishes synthetic background checks, native UI checks and separately authorized single-chat and two-chat Gmail runs on Mac.
+
+## iPhone Gmail integration · 2026-12-15
+
+Local changes based on `1b5cfcd`, Xcode 27.3. All 39 Swift tests passed. The [phone session test](Tests/BotMailsCoreTests/ThreadAttachmentTests.swift) used synthetic Gmail HTTP responses to verify a separate mail journal, relaunch, two turns, direct parent headers, deduplication and original bytes for same-named external and inline files. The [authorization tests](Tests/BotMailsCoreTests/GmailAuthorizationTests.swift) covered callback rejection and renewal without a desktop secret.
+
+On the iPhone 17e simulator running iOS 26.5, the focused native tests for composer taps, Google binding across relaunch and email confirmation passed. The extended [email interaction test](UITests/ConversationFlowTests.swift) also passed with the attachment reopened from Chat details. The provider was simulated throughout. The unsigned iOS Release build and Mac compatibility build passed. Physical devices, live OAuth, actual Gmail delivery and live attachment retrieval were not tested.
 
 ## Same Bot conversation results
 

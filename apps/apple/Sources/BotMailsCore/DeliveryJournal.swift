@@ -150,8 +150,11 @@ public actor DeliveryJournal {
     }
 
     /// Scans each original sending mailbox once. A failed account cannot block later accounts.
-    public func sync(using transport: any ReplyTransport) async -> SyncResult {
-        let routes = Dictionary(grouping: thread.deliveries.filter { $0.state != .notSent && $0.state != .queued }) {
+    public func sync(using transport: any ReplyTransport, conversationID: UUID? = nil) async -> SyncResult {
+        func including(_ delivery: Delivery) -> Bool {
+            conversationID == nil || delivery.conversationID == conversationID
+        }
+        let routes = Dictionary(grouping: thread.deliveries.filter { including($0) && $0.state != .notSent && $0.state != .queued }) {
             ThreadState.address($0.sender)
         }
         var archived = 0
@@ -163,7 +166,11 @@ public actor DeliveryJournal {
             do {
                 for reply in try await transport.replies(for: mailbox, from: senders)
                 where ThreadState.address(reply.mailbox) == mailbox {
-                    if try ingest(reply) { archived += 1 }
+                    var next = thread
+                    guard next.ingest(reply), let entry = next.replies.last,
+                          routes[mailbox]?.contains(where: { $0.id == entry.deliveryID }) == true else { continue }
+                    try commit(next)
+                    archived += 1
                 }
             } catch {
                 failures.append(mailbox)

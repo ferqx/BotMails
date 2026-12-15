@@ -43,17 +43,29 @@ public struct GmailAuthorization: Sendable {
         case invalidClient, denied, unavailable, reauthorize, insufficientScope, invalidMailbox
     }
 
-    private let client: GmailDesktopClient
+    private let clientID: String
+    private let secret: String?
     private let request: GmailTransport.Request
     public init(client: GmailDesktopClient, request: @escaping GmailTransport.Request = GmailTransport.liveRequest) {
-        self.client = client
+        clientID = client.id
+        secret = client.secret
         self.request = request
     }
 
     public func authorizationURL(port: UInt16, state: String, challenge: String) -> URL {
+        authorizationURL(redirect: Self.redirect(port), state: state, challenge: challenge)
+    }
+
+    fileprivate init(publicID: String, request: @escaping GmailTransport.Request) {
+        clientID = publicID
+        secret = nil
+        self.request = request
+    }
+
+    fileprivate func authorizationURL(redirect: String, state: String, challenge: String) -> URL {
         var url = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         url.queryItems = [
-            .init(name: "client_id", value: client.id), .init(name: "redirect_uri", value: Self.redirect(port)),
+            .init(name: "client_id", value: clientID), .init(name: "redirect_uri", value: redirect),
             .init(name: "response_type", value: "code"), .init(name: "scope", value: Self.scopes.sorted().joined(separator: " ")),
             .init(name: "code_challenge", value: challenge), .init(name: "code_challenge_method", value: "S256"),
             .init(name: "state", value: state), .init(name: "access_type", value: "offline"),
@@ -63,9 +75,13 @@ public struct GmailAuthorization: Sendable {
     }
 
     public func complete(code: String, verifier: String, port: UInt16, now: Date = .now) async throws -> GmailCredential {
+        try await complete(code: code, verifier: verifier, redirect: Self.redirect(port), now: now)
+    }
+
+    fileprivate func complete(code: String, verifier: String, redirect: String, now: Date) async throws -> GmailCredential {
         let token = try await exchange([
             .init(name: "code", value: code), .init(name: "code_verifier", value: verifier),
-            .init(name: "grant_type", value: "authorization_code"), .init(name: "redirect_uri", value: Self.redirect(port)),
+            .init(name: "grant_type", value: "authorization_code"), .init(name: "redirect_uri", value: redirect),
         ])
         guard let scope = token.scope, Self.scopes.isSubset(of: Set(scope.split(separator: " ").map(String.init))) else {
             throw Failure.insufficientScope
@@ -121,7 +137,7 @@ public struct GmailAuthorization: Sendable {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         func escape(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
-        let form = fields + [.init(name: "client_id", value: client.id), .init(name: "client_secret", value: client.secret)]
+        let form = fields + [.init(name: "client_id", value: clientID)] + (secret.map { [URLQueryItem(name: "client_secret", value: $0)] } ?? [])
         req.httpBody = Data(form.map { "\(escape($0.name))=\(escape($0.value ?? ""))" }.joined(separator: "&").utf8)
         let (data, status) = try await request(req)
         if status == 400, (try? JSONDecoder().decode(GoogleError.self, from: data).error) == "invalid_grant" {
@@ -142,5 +158,40 @@ public struct GmailAuthorization: Sendable {
         let token_type: String
         let refresh_token: String?
         let scope: String?
+    }
+}
+
+public struct GmailIOSAuthorization: Sendable {
+    public let scheme: String
+    private let authorization: GmailAuthorization
+    private var redirect: String { scheme + ":/oauth2redirect" }
+
+    public init(clientID: String, request: @escaping GmailTransport.Request = GmailTransport.liveRequest) throws {
+        guard clientID.count < 512,
+              clientID.wholeMatch(of: /[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/) != nil
+        else { throw GmailAuthorization.Failure.invalidClient }
+        scheme = clientID.split(separator: ".").reversed().joined(separator: ".")
+        authorization = GmailAuthorization(publicID: clientID, request: request)
+    }
+
+    public func account(for credential: GmailCredential) -> GmailAccount {
+        GmailAccount(authorization: authorization, credential: credential)
+    }
+
+    public func url(state: String, challenge: String) -> URL {
+        authorization.authorizationURL(redirect: redirect, state: state, challenge: challenge)
+    }
+
+    public func complete(callback: URL, state: String, verifier: String) async throws -> GmailCredential {
+        guard var parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+              let items = parts.queryItems else { throw GmailAuthorization.Failure.denied }
+        parts.query = nil
+        let codes = items.filter { $0.name == "code" }
+        guard parts.string == redirect, !state.isEmpty,
+              items.filter({ $0.name == "state" }) == [URLQueryItem(name: "state", value: state)],
+              !items.contains(where: { $0.name == "error" }),
+              codes.count == 1, let code = codes.first?.value, !code.isEmpty
+        else { throw GmailAuthorization.Failure.denied }
+        return try await authorization.complete(code: code, verifier: verifier, redirect: redirect, now: .now)
     }
 }

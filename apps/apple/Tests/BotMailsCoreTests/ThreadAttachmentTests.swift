@@ -1,3 +1,4 @@
+@testable import BotMailsDemo
 import BotMailsCore
 import Foundation
 #if canImport(FoundationNetworking)
@@ -459,4 +460,63 @@ private let secondChat = Conversation(title: "Chat", bots: [threadBot])
     try FileManager.default.removeItem(at: stored)
     try FileManager.default.createSymbolicLink(at: stored, withDestinationURL: root.appendingPathComponent("journal"))
     #expect(throws: CocoaError.self) { try file.read(from: root) }
+}
+
+@Test @MainActor func phoneEmailFlowReopensAndContinuesWithOriginalAttachment() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let provider = ThreadMailbox()
+    func session() -> DemoSession {
+        DemoSession(file: root.appendingPathComponent("journal.json"), gmail: {
+            GmailTransport(tokens: provider, request: { try await provider.respond($0) })
+        }, googleAddresses: { [threadBot.sender] })
+    }
+    let phone = session()
+    await phone.load()
+    let bot = try phone.saveBot(id: nil, name: "Live", address: threadBot.address, sender: threadBot.sender)
+    let chat = try #require(phone.createConversation(title: "Task", botIDs: [bot.id]))
+    let mixed = try #require(phone.createConversation(title: "Mixed", botIDs: [bot.id, phone.bots[0].id]))
+    #expect(!phone.canEmail(mixed))
+    phone.editDraft("First", in: chat.id)
+    let draft = try #require(phone.drafts[chat.id])
+    await phone.send(draft)
+    #expect(await provider.posted.isEmpty)
+    await phone.sendEmail(draft, confirmed: chat)
+    #expect(phone.drafts[chat.id] == nil)
+    let sent = try #require(phone.history.deliveries.values.first { $0.conversationID == chat.id })
+    let offline = try DeliveryJournal.readSnapshot(at: root.appendingPathComponent("journal.json"))
+    #expect(!offline.messages.contains { $0.id == draft.id })
+    let bytes = Data("Original".utf8)
+    try await provider.add("response", delivery: sent, answer: "Reply", file: bytes, inline: false)
+    await phone.refreshEmail(in: chat.id)
+    let restored = session()
+    await restored.load()
+    await restored.refreshEmail(in: chat.id)
+    #expect(restored.history.replies[chat.id]?.count == 1)
+    let entry = try #require(restored.history.replies[chat.id]?.first)
+    let file = try #require(entry.reply.attachments?.first)
+    #expect(await restored.download(file.id, from: entry.id, in: mixed.id) == nil)
+    #expect(await provider.downloads.isEmpty)
+    #expect(await restored.download(file.id, from: entry.id, in: chat.id) == bytes)
+    restored.editDraft("Next", in: chat.id)
+    let followUp = try #require(restored.drafts[chat.id])
+    await restored.sendEmail(followUp, confirmed: chat)
+    let posts = await provider.posted
+    try #require(posts.count == 2)
+    #expect(posts[1].threadID == posts[0].threadID)
+    #expect(posts[1].parent == "<response@example.test>")
+    #expect(posts[1].body == "Next")
+    let second = try #require(restored.history.deliveries.values.first {
+        $0.conversationID == chat.id && $0.id != sent.id
+    })
+    let revised = Data("Revision".utf8)
+    try await provider.add("revision", delivery: second, answer: "Updated", file: revised, inline: true)
+    await restored.refreshEmail(in: chat.id)
+    #expect(await provider.fetched == ["response", "revision"])
+    let last = try #require(restored.history.replies[chat.id]?.last)
+    #expect(last.deliveryID == second.id)
+    let nextFile = try #require(last.reply.attachments?.first)
+    #expect(nextFile.name == file.name && nextFile.id != file.id)
+    #expect(await restored.download(nextFile.id, from: last.id, in: chat.id) == revised)
+    #expect(await restored.download(file.id, from: entry.id, in: chat.id) == bytes)
 }

@@ -147,8 +147,13 @@ public struct GmailTransport: MailTransport, ReplyTransport {
         try await replies(for: delivery.sender, from: [delivery.recipient], since: date, threadIDs: threadIDs)
     }
 
+    public func chatReplies(mailbox: String, senders: Set<String>, since: Date,
+                            threadIDs: Set<String>?, skipping known: Set<String>) async throws -> [Reply] {
+        try await replies(for: mailbox, from: senders, since: since, threadIDs: threadIDs, skipping: known)
+    }
+
     private func replies(for mailbox: String, from senders: Set<String>, since: Date?,
-                         threadIDs: Set<String>? = nil) async throws -> [Reply] {
+                         threadIDs: Set<String>? = nil, skipping known: Set<String> = []) async throws -> [Reply] {
         guard let mailbox = Self.mailbox(mailbox) else { throw Failure.invalidMailbox }
         let senders = Set(senders.compactMap(Self.mailbox))
         guard !senders.isEmpty else { return [] }
@@ -156,7 +161,7 @@ public struct GmailTransport: MailTransport, ReplyTransport {
         var replies: [Reply] = []
         var next: String?
         var pages = Set<String>()
-        var visited = Set<String>()
+        var visited = known
         let search = "{" + senders.sorted().map { "from:\($0)" }.joined(separator: " ") + "}" +
             (since.map { " after:\(Int($0.timeIntervalSince1970))" } ?? "")
         repeat {
