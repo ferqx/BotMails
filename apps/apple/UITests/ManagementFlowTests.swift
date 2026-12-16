@@ -331,7 +331,7 @@ final class ManagementFlowTests: XCTestCase {
         activate(work)
         XCTAssertTrue(app.staticTexts["Digest"].waitForExistence(timeout: 10))
         let provider = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@ OR value == %@", "Not connected", "Not connected")
+            NSPredicate(format: "label CONTAINS %@ OR value == %@", "Local demo", "Local demo")
         )
         XCTAssertTrue(provider.firstMatch.waitForExistence(timeout: 5))
         addCapture("BotMails Mailbox Detail", in: app)
