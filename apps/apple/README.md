@@ -84,7 +84,7 @@ xcodebuild -scheme BotMails -destination "platform=iOS Simulator,id=$SIMULATOR_I
   -resultBundlePath DerivedData/iPhone-$(date +%Y%m%d-%H%M%S).xcresult test
 ```
 
-The [Apple CI workflow](../../.github/workflows/apple.yml) runs full Mac pointer and keyboard tests and iPhone Simulator tests on separate hosted runners. **Running the Mac UI suite locally takes over the active desktop.** Use the offscreen command for background work. Offscreen rendering exercises layout and button actions but cannot reproduce the active window compositor, physical pointer behavior or system sheets.
+The [Apple CI workflow](../../.github/workflows/apple.yml) runs full Mac pointer and keyboard tests and uses the same disposable simulator and Files byte check for iPhone. The iOS job uploads its report, including the XCTest result bundle on test failure. **Running the Mac UI suite locally takes over the active desktop.** Use the offscreen command for background work. Offscreen rendering exercises layout and button actions but cannot reproduce the active window compositor, physical pointer behavior or system sheets.
 
 ### Design verification
 

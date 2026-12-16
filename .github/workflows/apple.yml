@@ -15,7 +15,8 @@ jobs:
         platform: [macOS, iOS]
     name: ${{ matrix.platform }} native UI
     runs-on: macos-26
-    timeout-minutes: 25
+    # Leave time to upload evidence even if the slower iOS suite stalls.
+    timeout-minutes: ${{ matrix.platform == 'iOS' && 50 || 25 }}
     defaults:
       run:
         working-directory: apps/apple
@@ -24,50 +25,43 @@ jobs:
       - name: Show toolchain
         run: xcodebuild -version && swift --version
       - name: Verify shared core
+        if: matrix.platform == 'macOS'
         run: swift test
+      - name: Install XcodeGen
+        run: brew list --versions xcodegen || brew install xcodegen
       - name: Generate Xcode project
-        run: |
-          brew list --versions xcodegen || brew install xcodegen
-          xcodegen generate
+        if: matrix.platform == 'macOS'
+        run: xcodegen generate
       - name: Test macOS app
         if: matrix.platform == 'macOS'
         run: xcodebuild -scheme BotMails -destination 'platform=macOS' -derivedDataPath DerivedData/macOS CODE_SIGN_IDENTITY=- -parallel-testing-enabled NO -resultBundlePath macOS.xcresult test
-      - name: Select an available iPhone simulator
+      - name: Test iOS app and Files export on a disposable simulator
         if: matrix.platform == 'iOS'
-        id: simulator
-        run: |
-          xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          ios = [key for key in devices if ".iOS-" in key]
-          for key in sorted(ios, key=lambda x: tuple(map(int, x.split(".iOS-")[1].split("-"))), reverse=True):
-              for device in devices[key]:
-                  if device["name"].startswith("iPhone "):
-                      print("id=" + device["udid"])
-                      sys.exit(0)
-          sys.exit("No iPhone simulator is installed")
-          ' >> "$GITHUB_OUTPUT"
-      - name: Test iOS app in Simulator
-        if: matrix.platform == 'iOS'
-        env:
-          SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
-        run: xcodebuild -scheme BotMails -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath DerivedData/iOS -parallel-testing-enabled NO -resultBundlePath iOS.xcresult CODE_SIGNING_ALLOWED=NO test
+        timeout-minutes: 40
+        run: bash scripts/check-background.sh ios
+      - name: Save iOS test and Files export evidence
+        if: always() && matrix.platform == 'iOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ui-test-results-iOS
+          path: apps/apple/DerivedData/Checks/
+          if-no-files-found: ignore
       - name: Export actual app screenshots
-        if: always()
+        if: always() && matrix.platform == 'macOS'
         run: |
           bundle="${{ matrix.platform }}.xcresult"
           if [ -d "$bundle" ]; then
             xcrun xcresulttool export attachments --path "$bundle" --output-path screenshots
           fi
       - name: Save app screenshots
-        if: always()
+        if: always() && matrix.platform == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: botmails-screenshots-${{ matrix.platform }}
           path: apps/apple/screenshots/
           if-no-files-found: ignore
       - name: Save native UI test results
-        if: always()
+        if: always() && matrix.platform == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: native-ui-test-results-${{ matrix.platform }}
